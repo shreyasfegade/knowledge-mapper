@@ -38,20 +38,6 @@ export const CAMERA_SPRING: SpringConfig = {
   restThreshold: 0.01,
 };
 
-// Softer spring for ambient/idle motion
-export const GENTLE_SPRING: SpringConfig = {
-  stiffness: 0.03,
-  damping: 0.9,
-  restThreshold: 0.005,
-};
-
-// Quick spring for hover response
-export const QUICK_SPRING: SpringConfig = {
-  stiffness: 0.12,
-  damping: 0.78,
-  restThreshold: 0.02,
-};
-
 export function createSpring(initial: number): SpringValue {
   return { current: initial, target: initial, velocity: 0 };
 }
@@ -145,6 +131,8 @@ export interface SimNode {
   vy: number;
   mass: number;        // heavier nodes resist movement more
   pinned: boolean;     // pinned nodes don't move (e.g. dragged)
+  radius: number;      // collision radius in world units
+  group: number;       // domain index, for the clustering force (-1 = none)
 }
 
 export interface SimEdge {
@@ -170,21 +158,33 @@ export interface ForceConfig {
   idealEdgeLength: number; // rest length for edge springs
   alphaDecay: number;      // per-frame multiplicative cooldown of alpha
   alphaMin: number;        // below this, the simulation is considered settled and frozen
+  clusterStrength: number; // pull toward the node's own domain centroid
+  collidePadding: number;  // extra clearance between node rims (room for a label)
 }
 
+/**
+ * Tuned for an Obsidian-like read: clusters that actually touch.
+ *
+ * The previous values (repulsion 12000, idealEdgeLength 250, applied on top of
+ * a 3× spread factor) flung a 33-node graph across a screen of empty black —
+ * the layout was technically correct and visually dead. Lower repulsion plus a
+ * much shorter rest length pulls related concepts into legible clumps.
+ */
 const DEFAULT_FORCE_CONFIG: ForceConfig = {
-  repulsion: 8000,
-  attraction: 0.003,
-  damping: 0.92,
-  centerGravity: 0.0001,
-  maxVelocity: 4.0,
-  idealEdgeLength: 200,
-  alphaDecay: 0.985,
-  alphaMin: 0.02,
+  repulsion: 5200,
+  attraction: 0.018,
+  damping: 0.88,
+  centerGravity: 0.0018,
+  maxVelocity: 8.0,
+  idealEdgeLength: 150,
+  alphaDecay: 0.986,
+  alphaMin: 0.012,
+  clusterStrength: 0.03,
+  collidePadding: 26,
 };
 
 export function createSimulation(
-  nodes: { id: string; x: number; y: number; importance: number }[],
+  nodes: { id: string; x: number; y: number; importance: number; radius?: number; group?: number }[],
   edges: { source: string; target: string; strength: number }[],
   config: Partial<ForceConfig> = {},
 ): ForceSimulation {
@@ -198,6 +198,8 @@ export function createSimulation(
     vy: 0,
     mass: 1 + n.importance * 3, // important nodes are heavier
     pinned: false,
+    radius: n.radius ?? 8,
+    group: n.group ?? -1,
   }));
 
   const simEdges: SimEdge[] = edges.map((e) => ({
@@ -210,6 +212,30 @@ export function createSimulation(
   for (const n of simNodes) nodeMap.set(n.id, n);
 
   return { nodes: simNodes, edges: simEdges, nodeMap, config: cfg, alpha: 1 };
+}
+
+/**
+ * Put heat back into a settled simulation.
+ *
+ * `stepSimulation` freezes alpha to 0 once the layout comes to rest, which is
+ * what keeps the graph at ~0% CPU when idle. Anything that perturbs the layout
+ * — dragging a node, changing a force slider — has to reheat it, or the graph
+ * simply will not respond.
+ */
+export function reheat(sim: ForceSimulation | null, to: number = 0.35): void {
+  if (!sim) return;
+  sim.alpha = Math.max(sim.alpha, to);
+}
+
+/** Apply live force-setting changes without rebuilding the simulation. */
+export function updateForceConfig(
+  sim: ForceSimulation | null,
+  patch: Partial<ForceConfig>,
+  heat: number = 0.3,
+): void {
+  if (!sim) return;
+  Object.assign(sim.config, patch);
+  reheat(sim, heat);
 }
 
 /**
@@ -237,6 +263,17 @@ export function stepSimulation(sim: ForceSimulation): void {
   for (const node of nodes) { cx += node.x; cy += node.y; }
   cx /= n; cy /= n;
 
+  // ── Domain centroids, for the clustering force ──
+  // Concepts from one domain gather into a region of their own, which is what
+  // lets the renderer draw readable domain territories instead of a hairball.
+  const groupSum = new Map<number, { x: number; y: number; n: number }>();
+  for (const node of nodes) {
+    if (node.group < 0) continue;
+    const g = groupSum.get(node.group) ?? { x: 0, y: 0, n: 0 };
+    g.x += node.x; g.y += node.y; g.n++;
+    groupSum.set(node.group, g);
+  }
+
   // ── Repulsion (brute-force all-pairs, O(n²)) ──
   // For graphs under ~500 nodes this is fast enough at 60fps, and the alpha
   // cooldown above means it only runs while the layout is actually moving.
@@ -262,6 +299,16 @@ export function stepSimulation(sim: ForceSimulation): void {
       if (!b.pinned) {
         b.vx += fx / b.mass;
         b.vy += fy / b.mass;
+      }
+
+      // Collision: a hard positional push when two discs (plus label room)
+      // overlap. Not scaled by alpha, so overlaps resolve even when cool.
+      const minDist = a.radius + b.radius + config.collidePadding;
+      if (dist < minDist) {
+        const push = (minDist - dist) * 0.5;
+        const px = (dx / dist) * push, py = (dy / dist) * push;
+        if (b.pinned) { a.x -= px * 2; a.y -= py * 2; }
+        else { a.x -= px; a.y -= py; b.x += px; b.y += py; }
       }
     }
   }
@@ -291,6 +338,12 @@ export function stepSimulation(sim: ForceSimulation): void {
     if (node.pinned) continue;
     node.vx -= (node.x - cx) * config.centerGravity * alpha;
     node.vy -= (node.y - cy) * config.centerGravity * alpha;
+
+    const g = node.group >= 0 ? groupSum.get(node.group) : undefined;
+    if (g && g.n > 1) {
+      node.vx += (g.x / g.n - node.x) * config.clusterStrength * alpha;
+      node.vy += (g.y / g.n - node.y) * config.clusterStrength * alpha;
+    }
   }
 
   // ── Apply velocity: damping + position update ──
@@ -351,8 +404,4 @@ export function lerp(current: number, target: number, rate: number): number {
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-export function distance(a: Vec2, b: Vec2): number {
-  return Math.hypot(b.x - a.x, b.y - a.y);
 }

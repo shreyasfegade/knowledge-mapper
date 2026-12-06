@@ -17,12 +17,10 @@ export interface SpatialEntry {
 export class SpatialIndex {
   private cellSize: number;
   private grid: Map<string, SpatialEntry[]>;
-  private entries: Map<string, SpatialEntry>;
 
   constructor(cellSize: number = 80) {
     this.cellSize = cellSize;
     this.grid = new Map();
-    this.entries = new Map();
   }
 
   private key(cx: number, cy: number): string {
@@ -41,11 +39,8 @@ export class SpatialIndex {
    */
   rebuild(entries: SpatialEntry[]) {
     this.grid.clear();
-    this.entries.clear();
 
     for (const entry of entries) {
-      this.entries.set(entry.id, entry);
-
       // Insert into all cells the entry's bounding box touches
       const r = entry.radius;
       const [minCx, minCy] = this.cellCoords(entry.x - r, entry.y - r);
@@ -97,45 +92,4 @@ export class SpatialIndex {
     return closest;
   }
 
-  /**
-   * Find all entries within a rectangular viewport (in world space).
-   */
-  queryRect(left: number, top: number, right: number, bottom: number): SpatialEntry[] {
-    const [minCx, minCy] = this.cellCoords(left, top);
-    const [maxCx, maxCy] = this.cellCoords(right, bottom);
-
-    const seen = new Set<string>();
-    const results: SpatialEntry[] = [];
-
-    for (let cx = minCx; cx <= maxCx; cx++) {
-      for (let cy = minCy; cy <= maxCy; cy++) {
-        const cell = this.grid.get(this.key(cx, cy));
-        if (!cell) continue;
-
-        for (const entry of cell) {
-          if (seen.has(entry.id)) continue;
-          seen.add(entry.id);
-
-          // Check if entry overlaps viewport
-          if (
-            entry.x + entry.radius >= left &&
-            entry.x - entry.radius <= right &&
-            entry.y + entry.radius >= top &&
-            entry.y - entry.radius <= bottom
-          ) {
-            results.push(entry);
-          }
-        }
-      }
-    }
-
-    return results;
-  }
-
-  /**
-   * Get entry by ID.
-   */
-  get(id: string): SpatialEntry | undefined {
-    return this.entries.get(id);
-  }
 }

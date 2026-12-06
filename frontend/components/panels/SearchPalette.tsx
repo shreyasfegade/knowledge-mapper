@@ -1,6 +1,10 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { nodeColor, typeStyle } from "@/lib/palette";
+
+/** Keep the rendered list and the keyboard cursor over the same set of rows. */
+const MAX_RESULTS = 10;
 
 interface SearchResult {
   id: string;
@@ -21,12 +25,14 @@ export default function SearchPalette({ visible, items, onSelect, onClose }: Sea
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const filtered = query.trim()
-    ? items.filter((item) =>
-        item.label.toLowerCase().includes(query.toLowerCase()) ||
-        item.domain.toLowerCase().includes(query.toLowerCase())
-      )
-    : items.slice(0, 12);
+  const filtered = (
+    query.trim()
+      ? items.filter((item) =>
+          item.label.toLowerCase().includes(query.toLowerCase()) ||
+          item.domain.toLowerCase().includes(query.toLowerCase())
+        )
+      : items
+  ).slice(0, MAX_RESULTS);
 
   useEffect(() => {
     if (visible) {
@@ -100,7 +106,7 @@ export default function SearchPalette({ visible, items, onSelect, onClose }: Sea
               No concepts found
             </div>
           ) : (
-            filtered.slice(0, 10).map((item, i) => (
+            filtered.map((item, i) => (
               <button
                 key={item.id}
                 onClick={() => { onSelect(item.id); onClose(); }}
@@ -110,20 +116,15 @@ export default function SearchPalette({ visible, items, onSelect, onClose }: Sea
                 }}
                 onMouseEnter={() => setSelectedIndex(i)}
               >
-                <div className="h-2 w-2 rounded-full shrink-0" style={{
-                  background: item.concept_type === "foundation" ? "#4040c8" :
-                              item.concept_type === "mechanism" ? "#1a7a3a" :
-                              item.concept_type === "process" ? "#1a6880" :
-                              item.concept_type === "application" ? "#7a5010" :
-                              item.concept_type === "abstraction" ? "#5828a8" :
-                              "#882040",
-                }} />
+                {/* Same colour the concept has on the canvas. */}
+                <div className="h-2 w-2 rounded-full shrink-0"
+                     style={{ background: nodeColor(item.concept_type) }} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm truncate" style={{ color: "var(--text-bright)" }}>
                     {item.label}
                   </div>
-                  <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                    {item.domain}
+                  <div className="text-[10px] truncate" style={{ color: "var(--text-muted)" }}>
+                    {typeStyle(item.concept_type).label} · {item.domain}
                   </div>
                 </div>
               </button>

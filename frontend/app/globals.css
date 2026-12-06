@@ -4,50 +4,46 @@
 
 /* ═══════════════════════════════════════════════════════
    Knowledge Navigation Environment — Design Tokens
+
+   One palette. The canvas mirror of these values lives in lib/palette.ts
+   (canvas paints with strings, not CSS variables) — keep the two in step.
    ═══════════════════════════════════════════════════════ */
 
 :root {
-  /* Void — the deepest background */
-  --void: #050508;
-  --void-raised: #0a0c14;
-  --void-surface: #10121c;
+  /* Void — the deepest background. Matches CANVAS.bg in lib/palette.ts. */
+  --void: #080a11;
+  --void-raised: #0d1018;
+  --void-surface: #141824;
 
-  /* Nebula — ambient spatial glow */
-  --nebula-core: rgba(90, 110, 200, 0.06);
-  --nebula-warm: rgba(200, 140, 60, 0.04);
+  /* Text hierarchy. Raised from the original ramp, where "muted" and "ghost"
+     sat below 3:1 on the void and most secondary copy was hard to read. */
+  --text-bright: #eef0f8;
+  --text-primary: #cdd0e4;
+  --text-secondary: #9a9dbe;
+  --text-muted: #7579a0;
+  --text-ghost: #50547a;
+  --hairline: rgba(255, 255, 255, 0.06);
 
-  /* Text hierarchy */
-  --text-bright: #e8e8f2;
-  --text-primary: #c0c0d4;
-  --text-secondary: #7878a0;
-  --text-muted: #404060;
-  --text-ghost: #282840;
-
-  /* Accent — for interactive elements only */
+  /* Accent — interactive chrome only */
   --accent: #7b8ff8;
   --accent-dim: #5a6dd4;
   --accent-soft: rgba(123, 143, 248, 0.12);
   --accent-glow: rgba(123, 143, 248, 0.06);
 
   /* Glass panels */
-  --glass-bg: rgba(8, 10, 20, 0.82);
-  --glass-border: rgba(40, 44, 68, 0.35);
-  --glass-border-hover: rgba(90, 109, 212, 0.30);
-  --glass-shadow: 0 8px 40px rgba(0, 0, 0, 0.5), 0 0 60px rgba(90, 110, 200, 0.04);
+  --glass-bg: rgba(11, 13, 23, 0.86);
+  --glass-border: rgba(62, 70, 108, 0.42);
+  --glass-border-hover: rgba(90, 109, 212, 0.32);
+  --glass-shadow: 0 8px 40px rgba(0, 0, 0, 0.55), 0 0 60px rgba(90, 110, 200, 0.05);
 
-  /* Concept type palette — deep jewel tones */
-  --type-foundation: #3838b8;
-  --type-foundation-glow: rgba(58, 60, 190, 0.18);
-  --type-mechanism: #1a6a3a;
-  --type-mechanism-glow: rgba(26, 140, 70, 0.18);
-  --type-process: #1a5e76;
-  --type-process-glow: rgba(10, 150, 190, 0.18);
-  --type-application: #6a4810;
-  --type-application-glow: rgba(210, 140, 20, 0.18);
-  --type-abstraction: #5020a0;
-  --type-abstraction-glow: rgba(120, 60, 190, 0.18);
-  --type-derived: #7e1838;
-  --type-derived-glow: rgba(210, 40, 80, 0.18);
+  /* Concept types — the badge tints. The node fills that pair with these live
+     in lib/palette.ts (TYPE_STYLES.node) and are the brighter variants. */
+  --type-foundation: #8b8bf0;
+  --type-mechanism: #5ec98a;
+  --type-process: #4fc0e0;
+  --type-application: #e0a848;
+  --type-abstraction: #a878e8;
+  --type-derived: #e86888;
 
   /* Motion */
   --spring-ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -67,7 +63,7 @@ html, body {
   padding: 0;
   background: var(--void);
   color: var(--text-primary);
-  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-inter), "Inter", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   letter-spacing: -0.01em;
@@ -86,23 +82,21 @@ body {
   color: #fff;
 }
 
+/* Keyboard users get a real focus ring; the app previously had none. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 /* ═══════════════════════════════════════════════════════
    Scrollbar — nearly invisible
    ═══════════════════════════════════════════════════════ */
 
-::-webkit-scrollbar {
-  width: 4px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--text-ghost);
-  border-radius: 10px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-}
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--text-ghost); border-radius: 10px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
 /* ═══════════════════════════════════════════════════════
    Glass Panels — floating contextual surfaces
@@ -118,11 +112,108 @@ body {
 }
 
 .glass-panel-subtle {
-  background: rgba(8, 10, 20, 0.65);
+  background: rgba(12, 14, 25, 0.74);
   backdrop-filter: blur(16px) saturate(1.1);
   -webkit-backdrop-filter: blur(16px) saturate(1.1);
-  border: 1px solid rgba(40, 44, 68, 0.25);
+  border: 1px solid rgba(70, 78, 115, 0.34);
   border-radius: 12px;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* The landing card sits over a live graph — a touch more solid, and lit from
+   the top edge so it reads as the one thing to look at. */
+.landing-card {
+  background: linear-gradient(180deg, rgba(16, 19, 33, 0.94), rgba(10, 12, 21, 0.94));
+  /* Near-opaque already: re-blurring an animating canvas every frame buys
+     nothing visible and costs a full-screen GPU pass. */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.example-card .example-arrow {
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: opacity 0.2s var(--settle-ease), transform 0.2s var(--settle-ease);
+}
+.example-card:hover .example-arrow,
+.example-card:focus-visible .example-arrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* ═══════════════════════════════════════════════════════
+   Hover states
+
+   These were previously done by mutating element.style in onMouseEnter /
+   onMouseLeave handlers on every interactive element, which meant no
+   :focus-visible styling for keyboard users and a lot of duplicated JS.
+   ═══════════════════════════════════════════════════════ */
+
+.hover-card {
+  transition: border-color 0.2s var(--settle-ease), background 0.2s var(--settle-ease);
+}
+.hover-card:hover,
+.hover-card:focus-visible {
+  border-color: var(--glass-border-hover) !important;
+  background: rgba(123, 143, 248, 0.04) !important;
+}
+
+.hover-chip {
+  transition: color 0.18s var(--settle-ease), background 0.18s var(--settle-ease),
+              border-color 0.18s var(--settle-ease);
+}
+.hover-chip:hover,
+.hover-chip:focus-visible {
+  color: var(--accent) !important;
+  background: rgba(123, 143, 248, 0.08);
+}
+
+.hover-border {
+  transition: border-color 0.2s var(--settle-ease);
+}
+.hover-border:hover,
+.hover-border:focus-visible {
+  border-color: var(--glass-border-hover) !important;
+}
+
+/* ═══════════════════════════════════════════════════════
+   Range sliders — graph force controls
+   ═══════════════════════════════════════════════════════ */
+
+.km-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--void-surface);
+  outline: none;
+  cursor: pointer;
+}
+.km-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: none;
+  cursor: pointer;
+  transition: transform 0.15s var(--settle-ease);
+}
+.km-range::-webkit-slider-thumb:hover { transform: scale(1.25); }
+.km-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: none;
+  cursor: pointer;
+}
+.km-range::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--void-surface);
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -130,97 +221,45 @@ body {
    ═══════════════════════════════════════════════════════ */
 
 @keyframes crystallize-in {
-  0% {
-    opacity: 0;
-    transform: scale(0.96) translateY(4px);
-    backdrop-filter: blur(0px);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-    backdrop-filter: blur(24px);
-  }
-}
-
-@keyframes dissolve-out {
-  0% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.97);
-  }
+  0%   { opacity: 0; transform: scale(0.96) translateY(4px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 @keyframes fade-in {
   from { opacity: 0; }
-  to { opacity: 1; }
+  to   { opacity: 1; }
 }
 
 @keyframes fade-in-up {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes breathe {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 0.8; }
-}
-
-@keyframes pulse-ring {
-  0% {
-    transform: scale(1);
-    opacity: 0.4;
-  }
-  100% {
-    transform: scale(1.8);
-    opacity: 0;
-  }
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes float-gentle {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3px); }
-}
-
-@keyframes spin-slow {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+  50%      { transform: translateY(-3px); }
 }
 
 /* ═══════════════════════════════════════════════════════
    Animation Utilities
+
+   `backwards` matters: with a delayed entrance and forwards-only fill, the
+   element rendered fully visible for the length of the delay, snapped to
+   invisible, then faded in — a flicker on every mount.
    ═══════════════════════════════════════════════════════ */
 
-.animate-crystallize {
-  animation: crystallize-in 0.4s var(--spring-ease) forwards;
-}
+.animate-crystallize { animation: crystallize-in 0.4s var(--spring-ease) both; }
+.animate-fade-in     { animation: fade-in 0.4s var(--spring-ease) both; }
+.animate-fade-in-up  { animation: fade-in-up 0.4s var(--spring-ease) both; }
+.animate-float       { animation: float-gentle 6s ease-in-out infinite; }
 
-.animate-dissolve {
-  animation: dissolve-out 0.3s var(--settle-ease) forwards;
-}
-
-.animate-fade-in {
-  animation: fade-in 0.4s var(--spring-ease) forwards;
-}
-
-.animate-fade-in-up {
-  animation: fade-in-up 0.4s var(--spring-ease) forwards;
-}
-
-.animate-breathe {
-  animation: breathe 4s ease-in-out infinite;
-}
-
-.animate-float {
-  animation: float-gentle 6s ease-in-out infinite;
+@media (prefers-reduced-motion: reduce) {
+  .animate-crystallize,
+  .animate-fade-in,
+  .animate-fade-in-up,
+  .animate-float {
+    animation: none;
+  }
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -236,52 +275,27 @@ body {
   font-weight: 500;
   letter-spacing: 0.02em;
   border: 1px solid;
+  white-space: nowrap;
 }
 
-.type-badge-foundation {
-  color: #8888e8;
-  border-color: rgba(58, 60, 190, 0.3);
-  background: rgba(58, 60, 190, 0.10);
-}
-.type-badge-mechanism {
-  color: #60c080;
-  border-color: rgba(26, 140, 70, 0.3);
-  background: rgba(26, 140, 70, 0.10);
-}
-.type-badge-process {
-  color: #50b8d8;
-  border-color: rgba(10, 150, 190, 0.3);
-  background: rgba(10, 150, 190, 0.10);
-}
-.type-badge-application {
-  color: #d8a040;
-  border-color: rgba(210, 140, 20, 0.3);
-  background: rgba(210, 140, 20, 0.10);
-}
-.type-badge-abstraction {
-  color: #a070e0;
-  border-color: rgba(120, 60, 190, 0.3);
-  background: rgba(120, 60, 190, 0.10);
-}
-.type-badge-derived {
-  color: #e06080;
-  border-color: rgba(210, 40, 80, 0.3);
-  background: rgba(210, 40, 80, 0.10);
-}
+.type-badge-foundation  { color: var(--type-foundation);  border-color: rgba(139,139,240,0.3); background: rgba(139,139,240,0.10); }
+.type-badge-mechanism   { color: var(--type-mechanism);   border-color: rgba(94,201,138,0.3);  background: rgba(94,201,138,0.10); }
+.type-badge-process     { color: var(--type-process);     border-color: rgba(79,192,224,0.3);  background: rgba(79,192,224,0.10); }
+.type-badge-application { color: var(--type-application); border-color: rgba(224,168,72,0.3);  background: rgba(224,168,72,0.10); }
+.type-badge-abstraction { color: var(--type-abstraction); border-color: rgba(168,120,232,0.3); background: rgba(168,120,232,0.10); }
+.type-badge-derived     { color: var(--type-derived);     border-color: rgba(232,104,136,0.3); background: rgba(232,104,136,0.10); }
 
 /* ═══════════════════════════════════════════════════════
    Line Clamp
    ═══════════════════════════════════════════════════════ */
 
-.line-clamp-2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
+.line-clamp-2,
 .line-clamp-3 {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* An explicit line-height stops the clamp cutting a line of text in half. */
+  line-height: 1.45;
 }
+.line-clamp-2 { -webkit-line-clamp: 2; }
+.line-clamp-3 { -webkit-line-clamp: 3; }

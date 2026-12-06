@@ -39,9 +39,28 @@ MAX_RESPONSE_TEXT_CHARS: int = _int_env("MAX_RESPONSE_TEXT_CHARS", 100000)
 MAX_GLOBAL_CONTEXT_CHARS: int = _int_env("MAX_GLOBAL_CONTEXT_CHARS", 100000)
 GLOBAL_UNDERSTANDING_MAX_TOKENS: int = _int_env("GLOBAL_UNDERSTANDING_MAX_TOKENS", 8192)
 TOPOLOGY_INFERENCE_MAX_TOKENS: int = _int_env("TOPOLOGY_INFERENCE_MAX_TOKENS", 8192)
-MAX_CANDIDATE_PAIRS: int = _int_env("MAX_CANDIDATE_PAIRS", 150)
-MAX_RELATIONSHIPS: int = _int_env("MAX_RELATIONSHIPS", 120)
+# Topology budget.
+#
+# These were tuned around ~20-concept documents. Left there, a 60-concept map
+# (1,770 possible pairs) still only had 150 of them examined and was capped at
+# the same 120 edges and 5 hubs — so a richer document produced a graph no
+# denser than a small one. The caps now scale with concept count, with these
+# values as the floor.
+MAX_CANDIDATE_PAIRS: int = _int_env("MAX_CANDIDATE_PAIRS", 400)
+MAX_RELATIONSHIPS: int = _int_env("MAX_RELATIONSHIPS", 200)
 MAX_EDGES_PER_CONCEPT: int = _int_env("MAX_EDGES_PER_CONCEPT", 8)
+
+# Hubs are the anchors the layout and the UI build around; a fixed 5 left large
+# maps looking as thin as small ones. Scales as ~12% of concepts, within bounds.
+MIN_HUB_CONCEPTS: int = _int_env("MIN_HUB_CONCEPTS", 5)
+MAX_HUB_CONCEPTS: int = _int_env("MAX_HUB_CONCEPTS", 14)
+HUB_FRACTION_PERCENT: int = _int_env("HUB_FRACTION_PERCENT", 12)
+
+
+def hub_budget(concept_count: int) -> int:
+    """How many hub concepts to keep for a graph of this size."""
+    scaled = (concept_count * HUB_FRACTION_PERCENT) // 100
+    return max(MIN_HUB_CONCEPTS, min(MAX_HUB_CONCEPTS, scaled))
 
 # Storage paths default to the backend directory but are env-overridable so a
 # Railway volume can be mounted for persistence across restarts. (Bundled

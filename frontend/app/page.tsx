@@ -1,13 +1,25 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef } from "react";
-import { uploadDocument, getDocument, type UploadResponse, type GraphNode, type GraphEdge, type GraphData } from "@/lib/api";
+import { useState, useCallback, useEffect, useRef, useMemo } from "react";
+import {
+  uploadDocument,
+  getDocument,
+  ApiUnreachableError,
+  type UploadResponse,
+  type GraphNode,
+  type GraphEdge,
+  type GraphData,
+} from "@/lib/api";
+import { DEFAULT_EXAMPLE_ID, loadExample } from "@/lib/examples";
 import { graphToMarkdown, downloadText } from "@/lib/export";
 import KnowledgeCanvas, { type CanvasControls } from "@/components/canvas/KnowledgeCanvas";
 import ConceptPanel from "@/components/panels/ConceptPanel";
 import UploadPanel from "@/components/panels/UploadPanel";
 import SearchPalette from "@/components/panels/SearchPalette";
+import StudyPanel from "@/components/panels/StudyPanel";
 import HUD from "@/components/hud/HUD";
+import GraphControls, { type GraphSettings, DEFAULT_SETTINGS } from "@/components/hud/GraphControls";
+import Legend from "@/components/hud/Legend";
 
 type AppState = "awaiting" | "processing" | "exploring";
 
@@ -19,15 +31,19 @@ export default function KnowledgeMapperApp() {
   const [progressMessage, setProgressMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Focus state
+  /* The landing card floats over a real, already-running graph. Until it's
+     dismissed the canvas is ambient: it drifts, but swallows no input. */
+  const [isPreview, setIsPreview] = useState(true);
+
   const [focusedNode, setFocusedNode] = useState<GraphNode | null>(null);
   const [focusedEdges, setFocusedEdges] = useState<GraphEdge[]>([]);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
 
-  // Search state
   const [searchOpen, setSearchOpen] = useState(false);
+  const [studyOpen, setStudyOpen] = useState(false);
+  const [highlightIds, setHighlightIds] = useState<string[] | null>(null);
+  const [settings, setSettings] = useState<GraphSettings>(DEFAULT_SETTINGS);
 
-  // Canvas controls (zoom/fit) exposed to the HUD.
   const canvasControlsRef = useRef<CanvasControls | null>(null);
 
   // ── Enter a fully-processed graph ──
@@ -35,6 +51,7 @@ export default function KnowledgeMapperApp() {
     setResult(data);
     setGraphData(data.graph ?? null);
     setFileName(data.filename || null);
+    setIsPreview(false);
     setAppState("exploring");
   }, []);
 
@@ -49,12 +66,9 @@ export default function KnowledgeMapperApp() {
     setProgressMessage(null);
 
     try {
-      const data = await uploadDocument(file, (msg) => {
-        setProgressMessage(msg);
-      }, apiKey);
+      const data = await uploadDocument(file, setProgressMessage, apiKey);
       if (data.graph?.nodes?.length) {
         enterGraph(data);
-        // Make the processed graph shareable / reload-safe.
         if (data.document_id) {
           window.history.replaceState(null, "", `?doc=${data.document_id}`);
         }
@@ -68,33 +82,37 @@ export default function KnowledgeMapperApp() {
     }
   }, [enterGraph]);
 
-  // ── Load a bundled example graph (instant, no key, no upload) ──
-  const loadExample = useCallback((docId: string) => {
+  // ── Load a bundled example (instant, no key, no network) ──
+  const loadExampleGraph = useCallback((docId: string) => {
     setError(null);
-    setAppState("processing");
-    setProgressMessage("Loading example…");
-    getDocument(docId)
+    loadExample(docId)
       .then((data) => {
-        if (data.graph?.nodes?.length) {
-          enterGraph(data);
-          window.history.replaceState(null, "", `?doc=${docId}`);
-        } else {
-          setError("This example could not be loaded.");
-          setAppState("awaiting");
-        }
+        if (!data.graph?.nodes?.length) throw new Error("empty");
+        enterGraph(data);
+        window.history.replaceState(null, "", `?doc=${docId}`);
       })
-      .catch(() => {
-        setError("This example could not be loaded.");
-        setAppState("awaiting");
-      });
+      .catch(() => setError("This example could not be loaded."));
   }, [enterGraph]);
 
-  // ── Restore a shared/previously-processed graph from ?doc=<id> ──
+  // ── First paint: a real graph, immediately ──
+  // Either the shared ?doc= graph, or the default example running as ambient
+  // backdrop behind the landing card. Never a blank screen.
   useEffect(() => {
     const docId = new URLSearchParams(window.location.search).get("doc");
-    if (!docId) return;
-
     let cancelled = false;
+
+    if (!docId) {
+      loadExample(DEFAULT_EXAMPLE_ID)
+        .then((data) => {
+          if (cancelled || !data.graph?.nodes?.length) return;
+          setResult(data);
+          setGraphData(data.graph);
+          setFileName(data.filename || null);
+        })
+        .catch(() => {/* backdrop is decorative; failure is not worth surfacing */});
+      return () => { cancelled = true; };
+    }
+
     setAppState("processing");
     setProgressMessage("Loading saved graph…");
 
@@ -108,9 +126,13 @@ export default function KnowledgeMapperApp() {
           setAppState("awaiting");
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setError("Couldn't find that saved graph. It may have been removed.");
+        setError(
+          err instanceof ApiUnreachableError
+            ? "Can't reach the server for that saved graph — but the bundled examples below work offline."
+            : "Couldn't find that saved graph. It may have been removed."
+        );
         window.history.replaceState(null, "", window.location.pathname);
         setAppState("awaiting");
       });
@@ -118,14 +140,22 @@ export default function KnowledgeMapperApp() {
     return () => { cancelled = true; };
   }, [enterGraph]);
 
-  // ── Node focus handler ──
+  // ── Promote the ambient backdrop into a real exploration ──
+  const exploreBackdrop = useCallback(() => {
+    if (!graphData) return;
+    setIsPreview(false);
+    setAppState("exploring");
+    if (result?.document_id) {
+      window.history.replaceState(null, "", `?doc=${result.document_id}`);
+    }
+  }, [graphData, result]);
+
   const handleNodeFocus = useCallback((node: GraphNode | null, edges: GraphEdge[]) => {
     setFocusedNode(node);
     setFocusedEdges(edges);
     setFocusedNodeId(node?.id ?? null);
   }, []);
 
-  // ── Navigate to a concept ──
   const navigateToConcept = useCallback((nodeId: string) => {
     if (!graphData) return;
     const nodeEntry = graphData.nodes.find((n) => n.data.id === nodeId);
@@ -138,65 +168,91 @@ export default function KnowledgeMapperApp() {
     setFocusedNode(nodeEntry.data);
     setFocusedEdges(connectedEdges);
     setFocusedNodeId(nodeId);
+    // A hover spotlight from the row just clicked would otherwise outlive it.
+    setHighlightIds(null);
   }, [graphData]);
 
-  // ── Export current graph as Markdown ──
   const handleExport = useCallback(() => {
     if (!result) return;
     const base = (result.filename || "knowledge-map").replace(/\.pdf$/i, "");
     downloadText(`${base}.md`, graphToMarkdown(result));
   }, [result]);
 
-  // ── Copy a shareable link to this graph ──
   const handleCopyLink = useCallback(() => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard.writeText(window.location.href).catch(() => {});
     }
   }, []);
 
-  // ── Dismiss focus ──
   const dismissFocus = useCallback(() => {
     setFocusedNode(null);
     setFocusedEdges([]);
     setFocusedNodeId(null);
+    setHighlightIds(null);
   }, []);
 
-  // ── Upload new ──
+  // ── Back to the landing card, with the backdrop running again ──
   const handleUploadNew = useCallback(() => {
     setAppState("awaiting");
-    setGraphData(null);
-    setResult(null);
-    setFocusedNode(null);
-    setFocusedEdges([]);
-    setFocusedNodeId(null);
-    setFileName(null);
     setError(null);
+    dismissFocus();
     window.history.replaceState(null, "", window.location.pathname);
-  }, []);
+
+    loadExample(DEFAULT_EXAMPLE_ID)
+      .then((data) => {
+        if (!data.graph?.nodes?.length) return;
+        setResult(data);
+        setGraphData(data.graph);
+        setFileName(data.filename || null);
+        setIsPreview(true);
+      })
+      .catch(() => { setGraphData(null); setIsPreview(true); });
+  }, [dismissFocus]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      // `e.key` is "K" under shift or capslock, so compare case-insensitively.
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (appState === "exploring") {
-          setSearchOpen((v) => !v);
-        }
+        if (appState === "exploring") setSearchOpen((v) => !v);
+      }
+      // Single-key canvas shortcuts — but never while typing in a field.
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      if (appState === "exploring" && !searchOpen && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const c = canvasControlsRef.current;
+        if (e.key === "f" || e.key === "F" || e.key === "0") { e.preventDefault(); c?.fitView(); return; }
+        if (e.key === "=" || e.key === "+") { e.preventDefault(); c?.zoomIn(); return; }
+        if (e.key === "-" || e.key === "_") { e.preventDefault(); c?.zoomOut(); return; }
+        if (e.key === "/") { e.preventDefault(); setSearchOpen(true); return; }
       }
       if (e.key === "Escape") {
-        if (searchOpen) {
-          setSearchOpen(false);
-        } else if (focusedNode) {
-          dismissFocus();
-        }
+        if (searchOpen) setSearchOpen(false);
+        else if (focusedNode) dismissFocus();
+        else if (studyOpen) { setStudyOpen(false); setHighlightIds(null); }
+        else if (appState === "awaiting" && graphData) exploreBackdrop();
       }
     };
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [appState, searchOpen, focusedNode, dismissFocus]);
+  }, [appState, searchOpen, focusedNode, dismissFocus, graphData, exploreBackdrop, studyOpen]);
 
-  // ── Search items ──
+  const nodesById = useMemo(
+    () => new Map((graphData?.nodes ?? []).map((n) => [n.data.id, n.data] as const)),
+    [graphData],
+  );
+
+  const toggleType = useCallback((type: string) => {
+    setSettings((s) => ({
+      ...s,
+      hiddenTypes: s.hiddenTypes.includes(type)
+        ? s.hiddenTypes.filter((t) => t !== type)
+        : [...s.hiddenTypes, type],
+    }));
+  }, []);
+
   const searchItems = graphData?.nodes.map((n) => ({
     id: n.data.id,
     label: n.data.label,
@@ -204,74 +260,93 @@ export default function KnowledgeMapperApp() {
     concept_type: n.data.concept_type,
   })) ?? [];
 
-  return (
-    <div className="fixed inset-0 overflow-hidden" style={{ background: "#0c0e14" }}>
-      {/* ── Clean Obsidian-style background ── */}
-      <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 0 }} />
+  const showCard = appState === "awaiting" || appState === "processing";
 
-      {/* ── Knowledge Canvas ── */}
-      {graphData && appState === "exploring" && (
+  return (
+    <div className="fixed inset-0 overflow-hidden" style={{ background: "var(--void)" }}>
+      {/* ── Knowledge Canvas — always mounted once a graph exists, so the very
+             first paint already shows a living map behind the landing card. ── */}
+      {graphData && (
         <div className="absolute inset-0" style={{ zIndex: 5 }}>
           <KnowledgeCanvas
             graphData={graphData}
             onNodeFocus={handleNodeFocus}
             focusedNodeId={focusedNodeId}
             controlsRef={canvasControlsRef}
+            settings={settings}
+            ambient={isPreview}
+            highlightIds={highlightIds}
+            conceptPanelOpen={!!focusedNode && appState === "exploring"}
+            studyPanelOpen={studyOpen && appState === "exploring"}
           />
         </div>
       )}
 
-      {/* ── Upload Panel ── */}
       <UploadPanel
-        visible={appState === "awaiting" || appState === "processing"}
+        visible={showCard}
         isProcessing={appState === "processing"}
         progressMessage={progressMessage}
         serverError={error}
         onUpload={handleUpload}
-        onLoadExample={loadExample}
+        onLoadExample={loadExampleGraph}
+        onDismiss={graphData ? exploreBackdrop : undefined}
+        backdropTitle={result?.example_title ?? null}
       />
 
-      {/* ── HUD ── */}
       {appState === "exploring" && (
-        <HUD
-          filename={fileName}
-          nodeCount={graphData?.nodes.length ?? 0}
-          edgeCount={graphData?.edges.length ?? 0}
-          controlsRef={canvasControlsRef}
-          onUploadNew={handleUploadNew}
-          onExport={handleExport}
-          onCopyLink={handleCopyLink}
-          shareEnabled={!!result?.document_id}
-        />
+        <>
+          <HUD
+            filename={fileName}
+            nodeCount={graphData?.nodes.length ?? 0}
+            edgeCount={graphData?.edges.length ?? 0}
+            controlsRef={canvasControlsRef}
+            onUploadNew={handleUploadNew}
+            onExport={handleExport}
+            onCopyLink={handleCopyLink}
+            shareEnabled={!!result?.document_id}
+            studyOpen={studyOpen}
+            onToggleStudy={() => setStudyOpen((v) => !v)}
+          />
+          <GraphControls
+            settings={settings}
+            onChange={setSettings}
+            graphData={graphData}
+            hasFocus={!!focusedNodeId}
+          />
+          <StudyPanel
+            open={studyOpen}
+            onClose={() => { setStudyOpen(false); setHighlightIds(null); }}
+            result={result}
+            graphData={graphData}
+            onNavigate={navigateToConcept}
+            onHighlight={setHighlightIds}
+          />
+          {!focusedNode && (
+            <Legend
+              graphData={graphData}
+              hiddenTypes={settings.hiddenTypes}
+              onToggleType={toggleType}
+              offsetForStudy={studyOpen}
+            />
+          )}
+          <ConceptPanel
+            node={focusedNode}
+            edges={focusedEdges}
+            nodesById={nodesById}
+            onNavigate={navigateToConcept}
+            onDismiss={dismissFocus}
+            onHighlight={setHighlightIds}
+            offsetForStudy={studyOpen}
+          />
+        </>
       )}
 
-      {/* ── Concept Panel ── */}
-      {appState === "exploring" && (
-        <ConceptPanel
-          node={focusedNode}
-          edges={focusedEdges}
-          onNavigate={navigateToConcept}
-          onDismiss={dismissFocus}
-        />
-      )}
-
-      {/* ── Search Palette ── */}
       <SearchPalette
         visible={searchOpen}
         items={searchItems}
         onSelect={navigateToConcept}
         onClose={() => setSearchOpen(false)}
       />
-
-      {/* ── Processing overlay shimmer ── */}
-      {appState === "processing" && (
-        <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 2 }}>
-          <div className="absolute inset-0 opacity-30" style={{
-            background: "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(74,222,128,0.06) 0%, transparent 60%)",
-            animation: "breathe 3s ease-in-out infinite",
-          }} />
-        </div>
-      )}
     </div>
   );
 }

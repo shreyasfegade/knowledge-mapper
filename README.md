@@ -71,10 +71,13 @@ Knowledge Mapper reads a document the way a course designer would, in three pass
 | **Three-stage LLM pipeline** | Global understanding → hierarchical extraction → relationship inference, with deterministic scaffolding (dedup, ID resolution, cycle-breaking, edge-capping) around every model call so output is structured, not hallucinated soup. |
 | **12 typed relationships** | `prerequisite_of`, `causes`, `depends_on`, `enables`, `specializes`, `derived_from`, and more — each directed and carrying the model's reasoning. |
 | **From-scratch canvas renderer** | A custom 2D engine with a force-directed simulation, spatial-hash hit testing, momentum panning, and a cooldown that lets the layout settle and idle near 0% CPU. No graph library. |
+| **Derived study guide** | The map doubles as a curriculum: concepts are layered by their prerequisite and dependency edges into an ordered learning path, alongside the document's summary, root concepts, themes, and domains. |
+| **Direct manipulation** | Drag any concept and the neighbourhood follows elastically; hover to isolate a node's links; filter by concept type or domain; narrow to a 1- or 2-hop neighbourhood; tune the layout forces live. |
 | **Live progress streaming** | Server-Sent Events report each stage (understanding, chunk *N/M*, topology batch *N/M*) as it happens. |
+| **Works without a backend** | The example maps are bundled into the frontend and code-split, so the demo loads instantly and keeps working if the API is cold, unreachable, or not running at all. |
 | **Persistent & shareable** | Every processed graph is saved to SQLite, survives a refresh, and gets a `?doc=<id>` link you can share or revisit without re-running the pipeline. |
 | **Markdown export** | Download the map as a single Markdown file with Obsidian-style `[[wikilinks]]`, ready to drop into a vault. |
-| **Polished details** | Real loading / empty / error states, `prefers-reduced-motion` support, and a keyboard-first interface. |
+| **Polished details** | Real loading / empty / error states, `prefers-reduced-motion` support, pointer + pinch-zoom support on touch devices, and a keyboard-first interface. |
 
 ---
 
@@ -136,9 +139,18 @@ npm install
 npm run dev
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)**. Explore a bundled example instantly, or drop in a PDF (with a key set, or paste your own in the UI).
+Open **[http://localhost:3000](http://localhost:3000)**. A live example graph is already running behind the landing card — the bundled maps ship inside the frontend, so they load instantly and work with the backend stopped. The backend is only needed to process a PDF of your own.
 
-> **Regenerate the examples** (needs a key): `cd backend && python scripts/generate_examples.py` rebuilds `app/examples/*.json` from the source texts in that script.
+> **Regenerating the examples** (needs a key) is two steps:
+>
+> ```bash
+> cd backend && python scripts/generate_examples.py
+> ```
+> ```bash
+> cd frontend && npm run sync-examples
+> ```
+>
+> The first rebuilds `backend/app/examples/*.json` from the source texts in that script. The second copies them into `frontend/lib/examples/`, dropping the fields the UI never reads (~60% of the bytes) and regenerating the metadata index.
 
 ---
 

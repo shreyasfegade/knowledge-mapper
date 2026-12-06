@@ -9,6 +9,7 @@ from ..config import (
     MAX_CANDIDATE_PAIRS,
     MAX_RELATIONSHIPS,
     MAX_EDGES_PER_CONCEPT,
+    hub_budget,
     get_logger,
 )
 
@@ -713,8 +714,9 @@ def detect_hub_concepts(concepts: list[dict], relationships: list[dict]) -> list
             "cross_domain_edges": cross_domain_degree.get(cid, 0),
         })
 
-    # Cap at most 5 hub concepts
-    hubs = hubs[:5]
+    # Scale the hub count with the size of the graph, so a large map gets more
+    # than one anchor per twenty concepts.
+    hubs = hubs[: hub_budget(len(id_to_concept))]
 
     if hubs:
         logger.info(

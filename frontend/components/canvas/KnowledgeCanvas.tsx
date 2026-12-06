@@ -3,42 +3,45 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { GraphData, GraphNode, GraphEdge } from "@/lib/api";
 import {
+  CANVAS, nodeColor, relationshipColor, DIRECTED_RELATIONSHIPS, domainColor, orderDomains,
+} from "@/lib/palette";
+import type { GraphSettings } from "@/components/hud/GraphControls";
+import {
   createCamera, stepCamera, setCameraTarget,
   createMomentum, stepMomentum,
   createSimulation, stepSimulation, createDrift, getDriftOffset,
+  reheat, updateForceConfig,
   lerp, clamp,
   type CameraState, type MomentumState, type Vec2,
   type ForceSimulation, type DriftParams,
 } from "./PhysicsEngine";
-import { SpatialIndex, type SpatialEntry } from "./SpatialIndex";
+import { SpatialIndex } from "./SpatialIndex";
 
 /* ── Visual constants ── */
 
-const BG_COLOR = "#0c0e14";  // deep dark — almost black with a hint of blue
+const MIN_ZOOM = 0.06;
+const MAX_ZOOM = 5.0;
+/** Extra screen px around a node that still counts as pointing at it. */
+const HOVER_SLOP = 10;
 
-// Importance-based color palette (Obsidian-inspired)
-function getNodeFill(node: GraphNode): string {
-  if (node.is_hub || node.importance > 0.8) return "#4ade80";  // emerald hubs
-  if (node.importance > 0.6) return "#86efac";                  // light green
-  return "#94a3b8";                                              // slate gray
-}
+/** Fit-to-view never zooms past this; small graphs shouldn't balloon. */
+const FIT_MAX_ZOOM = 1.7;
+const FOCUS_MAX_ZOOM = 1.9;
+const FOCUS_MIN_ZOOM = 0.55;
 
-function getLabelColor(_node: GraphNode): string {
-  return "rgba(210, 220, 235, 0.8)";
-}
+const EDGE_CURVE = 0.08;
 
-const EDGE_COLOR       = "rgba(148, 163, 184, 0.10)";
-const EDGE_COLOR_FOCUS = "rgba(148, 163, 184, 0.35)";
-const EDGE_WIDTH       = 0.5;
-const EDGE_WIDTH_FOCUS = 1.2;
+/** Drag past this many screen px and it's a drag, not a click. */
+const DRAG_THRESHOLD = 4;
 
-const MIN_ZOOM = 0.08;
-const MAX_ZOOM = 4.0;
-const NODE_BASE = 3;
-const NODE_SCALE = 15;
-const HOVER_RADIUS = 60;
-const FOCUS_ZOOM = 1.4;
-const SPREAD_FACTOR = 3.0;  // generous spacing
+/** Total entrance stagger, regardless of node count. */
+const MAX_STAGGER_S = 0.9;
+
+/** Labels wrap onto at most two lines of roughly this many characters. */
+const LABEL_WRAP = 20;
+
+/** World-space padding around a domain's concepts when drawing its region. */
+const REGION_PAD = 54;
 
 /* ── Types ── */
 
@@ -51,14 +54,23 @@ interface CanvasNode {
   opacity: number;
   glowIntensity: number;
   drift: DriftParams;
-  edgeCount: number;
+  degree: number;
+  group: number;
+  lines: string[];
+  /** Entrance order: concepts nearest the centre appear first. */
+  rank: number;
+  appear: number;
 }
 
 interface CanvasEdge {
   source: string;
   target: string;
   data: GraphEdge;
+  /** Per-edge phase so flow particles don't march in lockstep. */
+  phase: number;
 }
+
+interface Box { l: number; r: number; t: number; b: number }
 
 export interface CanvasControls {
   zoomIn: () => void;
@@ -71,15 +83,119 @@ interface Props {
   onNodeFocus: (node: GraphNode | null, edges: GraphEdge[]) => void;
   focusedNodeId: string | null;
   controlsRef?: React.MutableRefObject<CanvasControls | null>;
+  settings: GraphSettings;
+  /** Ambient backdrop mode: drifts, dimmed, swallows no input. */
+  ambient?: boolean;
+  /** Concepts to spotlight from another panel (study path, domain list). */
+  highlightIds?: string[] | null;
+  /** Panels covering the canvas, so framing centres on what's actually visible. */
+  conceptPanelOpen?: boolean;
+  studyPanelOpen?: boolean;
 }
 
 /* ── Helpers ── */
 
-function nodeRadius(importance: number): number {
-  return NODE_BASE + importance * NODE_SCALE;
+/** Sized by how connected a concept is, plus how important the model rated it. */
+function nodeRadius(importance: number, degree: number, isHub: boolean): number {
+  return 5 + Math.sqrt(degree) * 2.1 + importance * 4.5 + (isHub ? 2.5 : 0);
 }
 
-/** Respects the OS "reduce motion" setting — disables ambient drift when set. */
+/** Wrap a label onto ≤2 lines, breaking on spaces, ellipsising the remainder. */
+function wrapLabel(text: string, max = LABEL_WRAP): string[] {
+  if (text.length <= max) return [text];
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let line = "";
+  for (const w of words) {
+    const next = line ? `${line} ${w}` : w;
+    if (next.length > max && line) {
+      lines.push(line);
+      line = w;
+      if (lines.length === 2) break;
+    } else {
+      line = next;
+    }
+  }
+  if (lines.length < 2 && line) lines.push(line);
+  const used = lines.join(" ").length;
+  if (used < text.length) {
+    let last = lines[lines.length - 1];
+    if (last.length > max - 1) last = last.slice(0, max - 1).trimEnd();
+    lines[lines.length - 1] = `${last}…`;
+  }
+  return lines.map((l) => (l.length > max + 6 ? `${l.slice(0, max + 5)}…` : l));
+}
+
+/* Colour maths runs per node per frame, so every result is memoised. */
+const rgbCache = new Map<string, string>();
+function hexToRgb(hex: string): string {
+  let v = rgbCache.get(hex);
+  if (v) return v;
+  const n = parseInt(hex.slice(1), 16);
+  v = `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+  rgbCache.set(hex, v);
+  return v;
+}
+
+const shadeCache = new Map<string, string>();
+function shade(hex: string, amount: number): string {
+  const key = `${hex}:${amount}`;
+  let v = shadeCache.get(key);
+  if (v) return v;
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c: number) =>
+    Math.round(amount >= 0 ? c + (255 - c) * amount : c * (1 + amount));
+  v = `rgb(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`;
+  shadeCache.set(key, v);
+  return v;
+}
+const lighten = (hex: string, amt: number) => shade(hex, amt);
+const darken = (hex: string, amt: number) => shade(hex, -amt);
+
+const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeOutBack = (t: number) => {
+  const c1 = 1.5, c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+/** Point on a quadratic Bézier. */
+function quadAt(t: number, s: number, c: number, e: number): number {
+  const u = 1 - t;
+  return u * u * s + 2 * u * t * c + t * t * e;
+}
+
+/** Andrew's monotone chain. Returns points in counter-clockwise order. */
+function convexHull(points: Vec2[]): Vec2[] {
+  if (points.length < 3) return points.slice();
+  const p = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: Vec2, a: Vec2, b: Vec2) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: Vec2[] = [];
+  for (const pt of p) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], pt) <= 0) lower.pop();
+    lower.push(pt);
+  }
+  const upper: Vec2[] = [];
+  for (let i = p.length - 1; i >= 0; i--) {
+    const pt = p[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], pt) <= 0) upper.pop();
+    upper.push(pt);
+  }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
+}
+
+const overlaps = (a: Box, b: Box) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
 function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
@@ -92,74 +208,165 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-function screenToWorld(sx: number, sy: number, cam: CameraState): Vec2 {
-  const hw = typeof window !== 'undefined' ? window.innerWidth / 2 : 900;
-  const hh = typeof window !== 'undefined' ? window.innerHeight / 2 : 500;
-  return {
-    x: (sx - hw) / cam.zoom.current + cam.x.current,
-    y: (sy - hh) / cam.zoom.current + cam.y.current,
-  };
-}
-
 /* ── Component ── */
 
-export default function KnowledgeCanvas({ graphData, onNodeFocus, focusedNodeId, controlsRef }: Props) {
+export default function KnowledgeCanvas({
+  graphData, onNodeFocus, focusedNodeId, controlsRef, settings, ambient = false,
+  highlightIds = null, conceptPanelOpen = false, studyPanelOpen = false,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const regionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef(0);
-  const cameraRef = useRef<CameraState>(createCamera(900, 800, 0.35));
+  const cameraRef = useRef<CameraState>(createCamera(0, 0, 0.6));
   const momentumRef = useRef<MomentumState>(createMomentum(0.93));
   const spatialRef = useRef(new SpatialIndex(100));
   const nodesRef = useRef<CanvasNode[]>([]);
   const edgesRef = useRef<CanvasEdge[]>([]);
+  const domainsRef = useRef<string[]>([]);
   const nodeByIdRef = useRef<Map<string, CanvasNode>>(new Map());
   const adjacencyRef = useRef<Map<string, Set<string>>>(new Map());
   const simRef = useRef<ForceSimulation | null>(null);
   const hoveredRef = useRef<string | null>(null);
-  const dragRef = useRef({ active: false, lastX: 0, lastY: 0 });
   const sizeRef = useRef({ w: 0, h: 0 });
   const entranceStartRef = useRef(0);
   const lastSpatialRebuildRef = useRef(0);
+
+  /* Kept in refs, not state: the render loop must not tear down and rebuild
+     every time the focus or a setting changes. */
+  const focusedIdRef = useRef<string | null>(null);
+  const focusStartRef = useRef(0);
+  const settingsRef = useRef(settings);
+  const ambientRef = useRef(ambient);
+  const visibleRef = useRef<Set<string> | null>(null);
+  const spotlightRef = useRef<Set<string> | null>(null);
+  const panelsRef = useRef({ concept: conceptPanelOpen, study: studyPanelOpen });
+
+  /* Pan / drag / pinch state */
+  const panRef = useRef({ active: false, lastX: 0, lastY: 0 });
+  const dragNodeRef = useRef<{ id: string; moved: boolean; startX: number; startY: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+
   const reducedMotion = useReducedMotion();
   const [ready, setReady] = useState(false);
+
+  if (focusedIdRef.current !== focusedNodeId) focusStartRef.current = performance.now();
+  focusedIdRef.current = focusedNodeId;
+  ambientRef.current = ambient;
+  spotlightRef.current = highlightIds?.length ? new Set(highlightIds) : null;
+  panelsRef.current = { concept: conceptPanelOpen, study: studyPanelOpen };
+
+  const screenToWorld = useCallback((sx: number, sy: number): Vec2 => {
+    const cam = cameraRef.current;
+    const { w, h } = sizeRef.current;
+    return {
+      x: (sx - w / 2) / cam.zoom.current + cam.x.current,
+      y: (sy - h / 2) / cam.zoom.current + cam.y.current,
+    };
+  }, []);
+
+  /** The part of the screen no panel covers, so framing lands where you look. */
+  const freeRect = useCallback(() => {
+    const { w, h } = sizeRef.current;
+    const { concept, study } = panelsRef.current;
+    if (w < 640) {
+      // Phones: both panels are bottom sheets.
+      const bottom = concept ? h * 0.55 : study ? h * 0.72 : 0;
+      return { l: 0, r: w, t: 64, b: h - bottom };
+    }
+    const studyW = study && w >= 768 ? 368 : 0;
+    const left = concept ? (studyW ? 392 + 340 + 16 : 24 + 340 + 16) : studyW;
+    return { l: left, r: w, t: 72, b: h - 40 };
+  }, []);
+
+  /** Frame a set of concepts inside the free area of the screen. */
+  const frameNodes = useCallback((pool: CanvasNode[], animate: boolean, maxZoom: number, minZoom = MIN_ZOOM) => {
+    const { w, h } = sizeRef.current;
+    if (!pool.length || !w || !h) return;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of pool) {
+      minX = Math.min(minX, n.x - n.radius);
+      maxX = Math.max(maxX, n.x + n.radius);
+      minY = Math.min(minY, n.y - n.radius);
+      // Labels hang below each node; leave room for them.
+      maxY = Math.max(maxY, n.y + n.radius + 30);
+    }
+
+    const free = freeRect();
+    // Labels are screen-sized and hang past the node extents; budget for them.
+    const padX = Math.min(90, (free.r - free.l) * 0.1) + 44;
+    const padY = Math.min(70, (free.b - free.t) * 0.1);
+    const zoom = clamp(
+      Math.min(
+        (free.r - free.l - padX * 2) / Math.max(maxX - minX, 1),
+        (free.b - free.t - padY * 2) / Math.max(maxY - minY, 1),
+      ),
+      minZoom,
+      maxZoom,
+    );
+    const bcx = (minX + maxX) / 2, bcy = (minY + maxY) / 2;
+    const fcx = (free.l + free.r) / 2, fcy = (free.t + free.b) / 2;
+    setCameraTarget(
+      cameraRef.current,
+      bcx - (fcx - w / 2) / zoom,
+      bcy - (fcy - h / 2) / zoom,
+      zoom,
+      !animate,
+    );
+  }, [freeRect]);
+
+  /** Frame the whole (visible) graph. */
+  const fitView = useCallback((animate = true) => {
+    const nodes = nodesRef.current;
+    const visible = visibleRef.current;
+    const shown = visible ? nodes.filter((n) => visible.has(n.id)) : nodes;
+    frameNodes(shown.length ? shown : nodes, animate, FIT_MAX_ZOOM);
+  }, [frameNodes]);
 
   // ── Initialize graph data ──
   useEffect(() => {
     if (!graphData?.nodes?.length) return;
 
-    // Count edges per node
-    const edgeCounts = new Map<string, number>();
+    const degrees = new Map<string, number>();
     for (const e of graphData.edges) {
-      edgeCounts.set(e.data.source, (edgeCounts.get(e.data.source) || 0) + 1);
-      edgeCounts.set(e.data.target, (edgeCounts.get(e.data.target) || 0) + 1);
+      degrees.set(e.data.source, (degrees.get(e.data.source) || 0) + 1);
+      degrees.set(e.data.target, (degrees.get(e.data.target) || 0) + 1);
     }
 
-    // Build canvas nodes
+    const domains = orderDomains(graphData.nodes.map((n) => n.data.domain));
+    domainsRef.current = domains;
+    const groupOf = new Map(domains.map((d, i) => [d, i]));
+
     const nodes: CanvasNode[] = graphData.nodes.map((n) => {
-      const ec = edgeCounts.get(n.data.id) || 0;
+      const degree = degrees.get(n.data.id) || 0;
       return {
         id: n.data.id,
-        x: n.position.x * SPREAD_FACTOR,
-        y: n.position.y * SPREAD_FACTOR,
-        radius: nodeRadius(n.data.importance),
+        x: n.position.x,
+        y: n.position.y,
+        radius: nodeRadius(n.data.importance, degree, n.data.is_hub),
         data: n.data,
         opacity: 0,
         glowIntensity: 0,
-        drift: createDrift(n.data.importance, ec),
-        edgeCount: ec,
+        drift: createDrift(n.data.importance, degree),
+        degree,
+        group: groupOf.get(n.data.domain) ?? -1,
+        lines: wrapLabel(n.data.label),
+        rank: 0,
+        appear: 0,
       };
     });
 
-    // Build canvas edges
-    const edges: CanvasEdge[] = graphData.edges.map((e) => ({
+    const edges: CanvasEdge[] = graphData.edges.map((e, i) => ({
       source: e.data.source,
       target: e.data.target,
       data: e.data,
+      phase: ((i * 0.61803) % 1),
     }));
 
     nodesRef.current = nodes;
     edgesRef.current = edges;
 
-    // Precompute lookups so the render loop never does linear scans per node/edge.
     const byId = new Map<string, CanvasNode>();
     for (const n of nodes) byId.set(n.id, n);
     nodeByIdRef.current = byId;
@@ -171,52 +378,117 @@ export default function KnowledgeCanvas({ graphData, onNodeFocus, focusedNodeId,
     }
     adjacencyRef.current = adjacency;
 
-    // ── Create force-directed simulation ──
-    const simNodes = nodes.map((n) => ({
-      id: n.id,
-      x: n.x,
-      y: n.y,
-      importance: n.data.importance,
-    }));
-    const simEdges = edges.map((e) => ({
-      source: e.source,
-      target: e.target,
-      strength: e.data.strength || 0.8,
-    }));
-    simRef.current = createSimulation(simNodes, simEdges, {
-      repulsion: 12000,
-      attraction: 0.002,
-      damping: 0.94,          // fluid, watery damping
-      centerGravity: 0.00008,
-      maxVelocity: 3.0,
-      idealEdgeLength: 250,
-    });
+    const s = settingsRef.current;
+    simRef.current = createSimulation(
+      nodes.map((n) => ({
+        id: n.id, x: n.x, y: n.y, importance: n.data.importance, radius: n.radius, group: n.group,
+      })),
+      // Links across domains pull more gently, so each domain can hold its
+      // own territory instead of every cluster collapsing into the middle.
+      edges.map((e) => ({
+        source: e.source,
+        target: e.target,
+        strength: (e.data.strength || 0.8) * (e.data.cross_domain ? 0.3 : 1),
+      })),
+      {
+        repulsion: s.repulsion,
+        idealEdgeLength: s.linkDistance,
+        attraction: s.linkForce,
+        centerGravity: s.centerForce,
+      },
+    );
 
-    // Build spatial index
-    const entries: SpatialEntry[] = nodes.map((n) => ({
-      id: n.id, x: n.x, y: n.y, radius: n.radius + 15,
-    }));
-    spatialRef.current.rebuild(entries);
-
-    // Center camera
-    if (nodes.length > 0) {
-      let cx = 0, cy = 0;
-      for (const n of nodes) { cx += n.x; cy += n.y; }
-      cx /= nodes.length; cy /= nodes.length;
-      setCameraTarget(cameraRef.current, cx, cy, 0.35, true);
+    // Relax the layout before the first frame, so the opening shot is the
+    // settled graph rather than the raw server seed unspooling on screen.
+    const sim = simRef.current;
+    for (let i = 0; i < 360; i++) stepSimulation(sim);
+    let cx = 0, cy = 0;
+    for (const n of nodes) {
+      const sn = sim.nodeMap.get(n.id);
+      if (sn) { n.x = sn.x; n.y = sn.y; }
+      cx += n.x; cy += n.y;
     }
+    cx /= nodes.length; cy /= nodes.length;
+    [...nodes]
+      .sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))
+      .forEach((n, i) => { n.rank = i; });
 
+    reheat(sim, 0.12);
+    spatialRef.current.rebuild(nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, radius: n.radius })));
+
+    // Started after the relax loop — it costs real milliseconds, and the
+    // entrance stagger should be measured from the first painted frame.
     entranceStartRef.current = performance.now();
     setReady(true);
-  }, [graphData]);
 
-  // ── Focus camera ──
+    // sizeRef is populated by the resize effect below, which runs after this
+    // one; rAF fires after both, so the viewport is known by then.
+    requestAnimationFrame(() => fitView(false));
+  }, [graphData, fitView]);
+
+  // ── Visibility: type/domain filters + depth-from-focus ──
+  useEffect(() => {
+    settingsRef.current = settings;
+    const nodes = nodesRef.current;
+    if (!nodes.length) return;
+
+    const hiddenTypes = new Set(settings.hiddenTypes);
+    const hiddenDomains = new Set(settings.hiddenDomains);
+
+    let allowed: Set<string> | null = null;
+    if (hiddenTypes.size || hiddenDomains.size) {
+      allowed = new Set(
+        nodes
+          .filter((n) => !hiddenTypes.has(n.data.concept_type) && !hiddenDomains.has(n.data.domain))
+          .map((n) => n.id),
+      );
+    }
+
+    // Local-graph view: breadth-first out from the focused concept.
+    if (settings.depth > 0 && focusedNodeId) {
+      const adj = adjacencyRef.current;
+      const reached = new Set<string>([focusedNodeId]);
+      let frontier = [focusedNodeId];
+      for (let d = 0; d < settings.depth; d++) {
+        const next: string[] = [];
+        for (const id of frontier) {
+          for (const nb of adj.get(id) ?? []) {
+            if (!reached.has(nb)) { reached.add(nb); next.push(nb); }
+          }
+        }
+        frontier = next;
+      }
+      allowed = allowed ? new Set([...reached].filter((id) => allowed!.has(id))) : reached;
+    }
+
+    visibleRef.current = allowed;
+  }, [settings, focusedNodeId]);
+
+  // ── Live force-slider changes ──
+  useEffect(() => {
+    updateForceConfig(simRef.current, {
+      repulsion: settings.repulsion,
+      idealEdgeLength: settings.linkDistance,
+      attraction: settings.linkForce,
+      centerGravity: settings.centerForce,
+    });
+  }, [settings.repulsion, settings.linkDistance, settings.linkForce, settings.centerForce]);
+
+  // ── Focus camera: frame the concept with its neighbourhood, clear of the panel ──
   useEffect(() => {
     if (!focusedNodeId) return;
-    const node = nodeByIdRef.current.get(focusedNodeId);
+    const byId = nodeByIdRef.current;
+    const node = byId.get(focusedNodeId);
     if (!node) return;
-    setCameraTarget(cameraRef.current, node.x, node.y, FOCUS_ZOOM);
-  }, [focusedNodeId]);
+    const visible = visibleRef.current;
+    const pool = [node];
+    for (const id of adjacencyRef.current.get(focusedNodeId) ?? []) {
+      const nb = byId.get(id);
+      if (nb && (!visible || visible.has(id))) pool.push(nb);
+    }
+    // Wait a frame so the panel-open flag has landed in panelsRef.
+    requestAnimationFrame(() => frameNodes(pool, true, FOCUS_MAX_ZOOM, FOCUS_MIN_ZOOM));
+  }, [focusedNodeId, frameNodes]);
 
   // ── Canvas resize ──
   useEffect(() => {
@@ -231,60 +503,70 @@ export default function KnowledgeCanvas({ graphData, onNodeFocus, focusedNodeId,
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
       sizeRef.current = { w, h };
+      const rc = regionCanvasRef.current ?? document.createElement("canvas");
+      rc.width = Math.ceil(w * dpr * 0.5);
+      rc.height = Math.ceil(h * dpr * 0.5);
+      regionCanvasRef.current = rc;
     };
     resize();
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
 
-  // ── Render loop ──
+  // ── Render loop ── (deps are intentionally minimal; everything else is a ref)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !ready) return;
 
     const render = () => {
       const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      if (!ctx) { rafRef.current = requestAnimationFrame(render); return; }
 
       const dpr = window.devicePixelRatio || 1;
-      const w = sizeRef.current.w;
-      const h = sizeRef.current.h;
+      const { w, h } = sizeRef.current;
       const cam = cameraRef.current;
       const mom = momentumRef.current;
       const sim = simRef.current;
+      const s = settingsRef.current;
+      const isAmbient = ambientRef.current;
+      const focusedId = focusedIdRef.current;
+      const visible = visibleRef.current;
       const now = performance.now();
-      const entranceElapsed = (now - entranceStartRef.current) / 1000;
+      const nodes = nodesRef.current;
+      const domains = domainsRef.current;
+      const motion = !reducedMotion;
 
-      // ── Step force-directed simulation (cools to rest, reheats on interaction) ──
+      const entranceElapsed = (now - entranceStartRef.current) / 1000;
+      const staggerStep = nodes.length ? Math.min(MAX_STAGGER_S / nodes.length, 0.04) : 0;
+      const drifting = motion && s.ambientDrift;
+
+      // ── Physics ──
       if (sim) {
         stepSimulation(sim);
-
-        // Sync sim positions back to canvas nodes + optional ambient drift
-        for (const node of nodesRef.current) {
+        const dragging = dragNodeRef.current;
+        for (const node of nodes) {
           const simNode = sim.nodeMap.get(node.id);
           if (!simNode) continue;
-          if (reducedMotion) {
+          if (dragging && dragging.id === node.id) {
             node.x = simNode.x;
             node.y = simNode.y;
+          } else if (drifting) {
+            const d = getDriftOffset(node.drift, now);
+            node.x = simNode.x + d.x;
+            node.y = simNode.y + d.y;
           } else {
-            const drift = getDriftOffset(node.drift, now);
-            node.x = simNode.x + drift.x;
-            node.y = simNode.y + drift.y;
+            node.x = simNode.x;
+            node.y = simNode.y;
           }
         }
 
-        // Rebuild the spatial index on a real time throttle (~6×/sec), not every
-        // frame. (The old `Math.floor(now/500) % 1` guard was always true.)
-        if (now - lastSpatialRebuildRef.current > 160) {
+        if (now - lastSpatialRebuildRef.current > 120) {
           lastSpatialRebuildRef.current = now;
-          const entries: SpatialEntry[] = nodesRef.current.map((n) => ({
-            id: n.id, x: n.x, y: n.y, radius: n.radius + 15,
-          }));
-          spatialRef.current.rebuild(entries);
+          spatialRef.current.rebuild(nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, radius: n.radius })));
         }
       }
 
-      // Step camera
+      // ── Camera ──
       if (mom.active) {
         cam.x.target -= mom.vx / cam.zoom.current;
         cam.y.target -= mom.vy / cam.zoom.current;
@@ -297,171 +579,493 @@ export default function KnowledgeCanvas({ graphData, onNodeFocus, focusedNodeId,
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // ── Clear ──
-      ctx.fillStyle = BG_COLOR;
-      ctx.fillRect(0, 0, w, h);
-
       const zoom = cam.zoom.current;
       const hw = w / 2;
       const hh = h / 2;
+      const toScreenX = (wx: number) => (wx - cam.x.current) * zoom + hw;
+      const toScreenY = (wy: number) => (wy - cam.y.current) * zoom + hh;
 
-      const toScreen = (wx: number, wy: number): [number, number] => [
-        (wx - cam.x.current) * zoom + hw,
-        (wy - cam.y.current) * zoom + hh,
-      ];
+      // ── Background: void, nebula, dot grid, vignette ──
+      ctx.fillStyle = CANVAS.bg;
+      ctx.fillRect(0, 0, w, h);
 
-      // Viewport bounds
-      const margin = 150 / zoom;
+      const neb1 = ctx.createRadialGradient(w * 0.22, h * 0.18, 0, w * 0.22, h * 0.18, Math.max(w, h) * 0.65);
+      neb1.addColorStop(0, CANVAS.nebulaA);
+      neb1.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = neb1;
+      ctx.fillRect(0, 0, w, h);
+      const neb2 = ctx.createRadialGradient(w * 0.85, h * 0.9, 0, w * 0.85, h * 0.9, Math.max(w, h) * 0.55);
+      neb2.addColorStop(0, CANVAS.nebulaB);
+      neb2.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = neb2;
+      ctx.fillRect(0, 0, w, h);
+
+      const dotSpacing = 40 * zoom;
+      if (dotSpacing > 14 && dotSpacing < 260) {
+        const ox = ((-cam.x.current * zoom + hw) % dotSpacing + dotSpacing) % dotSpacing;
+        const oy = ((-cam.y.current * zoom + hh) % dotSpacing + dotSpacing) % dotSpacing;
+        ctx.fillStyle = CANVAS.dotGrid;
+        for (let x = ox; x < w; x += dotSpacing) {
+          for (let y = oy; y < h; y += dotSpacing) ctx.fillRect(x, y, 1, 1);
+        }
+      }
+
+      const vign = ctx.createRadialGradient(hw, hh, Math.min(w, h) * 0.32, hw, hh, Math.max(w, h) * 0.8);
+      vign.addColorStop(0, "rgba(0,0,0,0)");
+      vign.addColorStop(1, CANVAS.bgVignette);
+      ctx.fillStyle = vign;
+      ctx.fillRect(0, 0, w, h);
+
+      // Viewport bounds (world space)
+      const margin = 200 / zoom;
       const vpLeft = cam.x.current - hw / zoom - margin;
       const vpRight = cam.x.current + hw / zoom + margin;
       const vpTop = cam.y.current - hh / zoom - margin;
       const vpBottom = cam.y.current + hh / zoom + margin;
+      const inViewport = (n: CanvasNode) =>
+        n.x >= vpLeft && n.x <= vpRight && n.y >= vpTop && n.y <= vpBottom;
 
       const nodeById = nodeByIdRef.current;
-      // Neighbors of the focused node — computed once per frame, not per node.
-      const focusNeighbors = focusedNodeId ? adjacencyRef.current.get(focusedNodeId) : null;
+      const adjacency = adjacencyRef.current;
 
-      // ── Draw edges ──
-      for (const edge of edgesRef.current) {
-        const srcNode = nodeById.get(edge.source);
-        const tgtNode = nodeById.get(edge.target);
-        if (!srcNode || !tgtNode) continue;
-        if (srcNode.opacity < 0.05 && tgtNode.opacity < 0.05) continue;
+      /* Hover wins over focus: pointing at something should always tell you
+         what it touches, even while a different concept is focused. */
+      const highlightId = hoveredRef.current ?? focusedId;
+      const highlightSet = highlightId ? adjacency.get(highlightId) : null;
+      const spotlight = spotlightRef.current;
+      const globalAlpha = isAmbient ? 0.62 : 1;
+      const highlightDomain = highlightId ? nodeById.get(highlightId)?.data.domain : null;
 
-        const inView =
-          (srcNode.x >= vpLeft && srcNode.x <= vpRight && srcNode.y >= vpTop && srcNode.y <= vpBottom) ||
-          (tgtNode.x >= vpLeft && tgtNode.x <= vpRight && tgtNode.y >= vpTop && tgtNode.y <= vpBottom);
-        if (!inView) continue;
+      const isVisible = (id: string) => !visible || visible.has(id);
+      const dimFor = (id: string): number => {
+        // A spotlight from another panel outranks hover/focus dimming.
+        if (spotlight) return spotlight.has(id) ? 1 : 0.14;
+        if (!highlightId) return 1;
+        if (id === highlightId) return 1;
+        return highlightSet?.has(id) ? 0.92 : 0.18;
+      };
 
-        const [sx, sy] = toScreen(srcNode.x, srcNode.y);
-        const [tx, ty] = toScreen(tgtNode.x, tgtNode.y);
+      // ── Entrance + fade bookkeeping (before any drawing reads opacity) ──
+      for (const node of nodes) {
+        const target = isVisible(node.id) ? 1 : 0;
+        const prog = clamp((entranceElapsed - node.rank * staggerStep) / 0.55, 0, 1);
+        node.appear = motion ? prog : 1;
+        node.opacity = lerp(node.opacity, easeOutCubic(motion ? prog : 1) * target, 0.16);
+        const isHovered = hoveredRef.current === node.id;
+        const isSpot = !!spotlight?.has(node.id);
+        const targetGlow = isHovered ? 1 : node.id === focusedId ? 0.85 : isSpot ? 0.7 : 0;
+        node.glowIntensity = lerp(node.glowIntensity, targetGlow, 0.14);
+      }
 
-        const isFocusedEdge = focusedNodeId && (edge.source === focusedNodeId || edge.target === focusedNodeId);
+      // ── Domain regions ──
+      // Each domain's concepts are wrapped in a soft rounded hull. Drawn
+      // opaque into an offscreen buffer, then composited at low alpha, so the
+      // fill and the rounding stroke don't double up where they overlap.
+      const regionCanvas = regionCanvasRef.current;
+      const regionLabels: { text: string; x: number; y: number; color: string; alpha: number }[] = [];
+      if (s.showRegions && domains.length > 1 && regionCanvas) {
+        const rctx = regionCanvas.getContext("2d");
+        const rs = regionCanvas.width / w;
+        if (rctx) {
+          for (let gi = 0; gi < domains.length; gi++) {
+            const members = nodes.filter((n) => n.group === gi && n.opacity > 0.05);
+            if (!members.length) continue;
+            const color = domainColor(gi);
+            const fade = members.reduce((m, n) => Math.max(m, n.opacity), 0);
+            const emphasis = spotlight
+              ? (members.some((n) => spotlight.has(n.id)) ? 1 : 0.35)
+              : highlightDomain
+                ? (domains[gi] === highlightDomain ? 1.25 : 0.5)
+                : 1;
 
-        let alpha = Math.min(srcNode.opacity, tgtNode.opacity);
-        if (focusedNodeId) {
-          alpha = isFocusedEdge ? alpha * 1.5 : alpha * 0.04;
+            const pts = members.map((n) => ({ x: toScreenX(n.x) * rs, y: toScreenY(n.y) * rs }));
+            const hull = convexHull(pts);
+            const pad = REGION_PAD * zoom * rs;
+
+            rctx.setTransform(1, 0, 0, 1, 0, 0);
+            rctx.clearRect(0, 0, regionCanvas.width, regionCanvas.height);
+            rctx.fillStyle = color;
+            rctx.strokeStyle = color;
+            rctx.lineJoin = "round";
+            rctx.lineCap = "round";
+            rctx.lineWidth = pad * 2;
+            rctx.beginPath();
+            rctx.moveTo(hull[0].x, hull[0].y);
+            for (let i = 1; i < hull.length; i++) rctx.lineTo(hull[i].x, hull[i].y);
+            if (hull.length > 2) rctx.closePath();
+            else if (hull.length === 1) rctx.lineTo(hull[0].x + 0.01, hull[0].y);
+            rctx.stroke();
+            if (hull.length > 2) rctx.fill();
+
+            ctx.globalAlpha = 0.075 * emphasis * fade * globalAlpha;
+            ctx.drawImage(regionCanvas, 0, 0, w, h);
+
+            // Label sits on the region's top edge.
+            let top = Infinity, sumX = 0;
+            for (const n of members) { top = Math.min(top, n.y - n.radius); sumX += n.x; }
+            regionLabels.push({
+              text: domains[gi].toUpperCase(),
+              x: toScreenX(sumX / members.length),
+              y: toScreenY(top) - REGION_PAD * zoom * 0.62,
+              color,
+              alpha: clamp(0.78 * emphasis, 0, 0.95) * fade * globalAlpha,
+            });
+          }
+          ctx.globalAlpha = 1;
         }
-        if (edge.data.hierarchy_edge && zoom < 0.6) alpha *= 0.3;
+      }
 
+      // ── Edges ──
+      type Lit = { edge: CanvasEdge; a: CanvasNode; b: CanvasNode; sx: number; sy: number; cx: number; cy: number; tx: number; ty: number; alpha: number };
+      const litEdges: Lit[] = [];
+
+      for (const edge of edgesRef.current) {
+        if (edge.data.hierarchy_edge && !s.showHierarchy) continue;
+        if (!isVisible(edge.source) || !isVisible(edge.target)) continue;
+
+        const a = nodeById.get(edge.source);
+        const b = nodeById.get(edge.target);
+        if (!a || !b) continue;
+        if (a.opacity < 0.04 && b.opacity < 0.04) continue;
+        if (!inViewport(a) && !inViewport(b)) continue;
+
+        const touchesHighlight =
+          !!highlightId && (edge.source === highlightId || edge.target === highlightId);
+        const inSpotlight = !!spotlight && spotlight.has(edge.source) && spotlight.has(edge.target);
+        const lit = spotlight ? inSpotlight : touchesHighlight;
+
+        let alpha = Math.min(a.opacity, b.opacity) * globalAlpha;
+        if (spotlight) alpha *= inSpotlight ? 1 : 0.06;
+        else if (highlightId) alpha *= touchesHighlight ? 1 : 0.1;
+
+        const sx = toScreenX(a.x), sy = toScreenY(a.y);
+        const tx = toScreenX(b.x), ty = toScreenY(b.y);
+        const dx = tx - sx, dy = ty - sy;
+        const cxp = (sx + tx) / 2 - dy * EDGE_CURVE;
+        const cyp = (sy + ty) / 2 + dx * EDGE_CURVE;
+
+        if (lit) {
+          litEdges.push({ edge, a, b, sx, sy, cx: cxp, cy: cyp, tx, ty, alpha });
+          continue;
+        }
+
+        const strength = edge.data.strength || 0.7;
         ctx.globalAlpha = clamp(alpha, 0, 1);
-        ctx.strokeStyle = isFocusedEdge ? EDGE_COLOR_FOCUS : EDGE_COLOR;
-        ctx.lineWidth = isFocusedEdge ? EDGE_WIDTH_FOCUS : EDGE_WIDTH;
-
+        if (edge.data.hierarchy_edge) {
+          ctx.strokeStyle = CANVAS.edgeHierarchy;
+          ctx.setLineDash([2, 4]);
+          ctx.lineWidth = 0.8;
+        } else {
+          ctx.strokeStyle = s.colorEdgesByType
+            ? `rgba(${hexToRgb(relationshipColor(edge.data.relationship_type))}, 0.42)`
+            : CANVAS.edge;
+          ctx.setLineDash([]);
+          ctx.lineWidth = 0.55 + strength * 0.85;
+        }
         ctx.beginPath();
         ctx.moveTo(sx, sy);
-        ctx.lineTo(tx, ty);
+        ctx.quadraticCurveTo(cxp, cyp, tx, ty);
         ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (s.showArrows && !edge.data.hierarchy_edge &&
+            DIRECTED_RELATIONSHIPS.has(edge.data.relationship_type) && zoom > 0.35) {
+          drawArrow(ctx, cxp, cyp, tx, ty, b.radius * zoom + 2, 4.5 * clamp(zoom, 0.6, 1.3));
+          ctx.fillStyle = ctx.strokeStyle;
+          ctx.fill();
+        }
+      }
+
+      // Lit edges, over the resting ones: thicker, coloured end to end by the
+      // two concepts they join, directed, with particles showing the flow.
+      for (const { edge, a, b, sx, sy, cx: cxp, cy: cyp, tx, ty, alpha } of litEdges) {
+        const strength = edge.data.strength || 0.7;
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        const grad = ctx.createLinearGradient(sx, sy, tx, ty);
+        grad.addColorStop(0, nodeColor(a.data.concept_type));
+        grad.addColorStop(1, nodeColor(b.data.concept_type));
+        ctx.strokeStyle = edge.data.hierarchy_edge ? "rgba(170,180,215,0.55)" : grad;
+        ctx.lineWidth = edge.data.hierarchy_edge ? 1 : 1.4 + strength * 1.3;
+        if (edge.data.hierarchy_edge) ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(cxp, cyp, tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const directed = !edge.data.hierarchy_edge && DIRECTED_RELATIONSHIPS.has(edge.data.relationship_type);
+        if (directed) {
+          drawArrow(ctx, cxp, cyp, tx, ty, b.radius * zoom + 3, clamp(6 + strength * 2.5, 6, 9) * clamp(zoom, 0.7, 1.3));
+          ctx.fillStyle = nodeColor(b.data.concept_type);
+          ctx.fill();
+
+          if (motion && !isAmbient) {
+            const len = Math.hypot(tx - sx, ty - sy);
+            const count = len > 220 ? 2 : 1;
+            ctx.fillStyle = "rgba(255,255,255,0.9)";
+            for (let k = 0; k < count; k++) {
+              const t = ((now / 1600) + edge.phase + k / count) % 1;
+              // Keep particles off the node discs at either end.
+              const t2 = 0.08 + t * 0.84;
+              const px = quadAt(t2, sx, cxp, tx), py = quadAt(t2, sy, cyp, ty);
+              ctx.globalAlpha = clamp(alpha, 0, 1) * Math.sin(t * Math.PI) * 0.85;
+              ctx.beginPath();
+              ctx.arc(px, py, 1.6, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        }
       }
 
       ctx.globalAlpha = 1;
 
-      // ── Draw nodes ──
-      const nodes = nodesRef.current;
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-
-        // Entrance animation
-        const staggerDelay = (i * 0.03);
-        const entranceProg = clamp((entranceElapsed - staggerDelay) / 0.5, 0, 1);
-        const eased = 1 - Math.pow(1 - entranceProg, 3);
-        node.opacity = lerp(node.opacity, eased, 0.15);
-
+      // ── Nodes ──
+      for (const node of nodes) {
         if (node.opacity < 0.01) continue;
+        if (!inViewport(node)) continue;
 
-        // Viewport cull
-        if (node.x < vpLeft || node.x > vpRight || node.y < vpTop || node.y > vpBottom) continue;
+        const sx = toScreenX(node.x), sy = toScreenY(node.y);
+        const scale = motion ? 0.4 + 0.6 * easeOutBack(node.appear) : 1;
+        const screenR = Math.max(node.radius * zoom * scale, 1.4);
+        const dim = dimFor(node.id);
+        const finalOpacity = node.opacity * dim * globalAlpha;
 
-        const [sx, sy] = toScreen(node.x, node.y);
-        const screenR = node.radius * zoom;
+        const fill = nodeColor(node.data.concept_type);
+        const rgb = hexToRgb(fill);
 
-        // Focus dimming (uses the precomputed adjacency set — no per-node scan)
-        let focusMult = 1;
-        if (focusedNodeId) {
-          if (node.id === focusedNodeId) {
-            focusMult = 1.0;
-          } else {
-            focusMult = focusNeighbors?.has(node.id) ? 0.8 : 0.1;
-          }
-        }
-
-        // Hover glow
-        const isHovered = hoveredRef.current === node.id;
-        const targetGlow = isHovered ? 1 : (node.id === focusedNodeId ? 0.8 : 0);
-        node.glowIntensity = lerp(node.glowIntensity, targetGlow, 0.12);
-
-        const finalOpacity = node.opacity * focusMult;
-
-        // Subtle glow ring on hover/focus
-        if (node.glowIntensity > 0.05) {
-          const glowR = screenR + 5 + node.glowIntensity * 10;
-          const glowAlpha = node.glowIntensity * 0.3 * finalOpacity;
-          ctx.beginPath();
-          ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(74, 222, 128, ${glowAlpha.toFixed(3)})`;
-          ctx.lineWidth = 1.5;
+        /* Bloom: a soft radial falloff behind important nodes, stronger when
+           hovered or focused. This is what lifts the graph off flat clip-art. */
+        const bloom = (node.data.is_hub ? 0.55 : node.data.importance * 0.35) + node.glowIntensity * 0.8;
+        if (bloom > 0.08 && screenR > 2) {
+          const bloomR = screenR * (2.8 + node.glowIntensity * 1.6);
+          const g = ctx.createRadialGradient(sx, sy, screenR * 0.5, sx, sy, bloomR);
+          g.addColorStop(0, `rgba(${rgb}, ${(0.26 * bloom * finalOpacity).toFixed(3)})`);
+          g.addColorStop(0.5, `rgba(${rgb}, ${(0.08 * bloom * finalOpacity).toFixed(3)})`);
+          g.addColorStop(1, `rgba(${rgb}, 0)`);
           ctx.globalAlpha = 1;
-          ctx.stroke();
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(sx, sy, bloomR, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        // Node body — clean solid circle
+        // Body: a gentle top-lit gradient — enough depth to read as an object,
+        // not so much that it looks like a glossy button.
         ctx.globalAlpha = finalOpacity;
-        ctx.fillStyle = getNodeFill(node.data);
+        if (screenR > 3.5) {
+          const body = ctx.createRadialGradient(
+            sx - screenR * 0.28, sy - screenR * 0.32, screenR * 0.1,
+            sx, sy, screenR,
+          );
+          body.addColorStop(0, lighten(fill, 0.26));
+          body.addColorStop(0.7, fill);
+          body.addColorStop(1, darken(fill, 0.16));
+          ctx.fillStyle = body;
+        } else {
+          ctx.fillStyle = fill;
+        }
         ctx.beginPath();
         ctx.arc(sx, sy, screenR, 0, Math.PI * 2);
         ctx.fill();
 
-        // Focused ring
-        if (node.id === focusedNodeId) {
-          ctx.strokeStyle = "rgba(74, 222, 128, 0.7)";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(sx, sy, screenR + 4, 0, Math.PI * 2);
+        // Hairline rim lifts the node off the background.
+        if (screenR > 3) {
+          ctx.globalAlpha = finalOpacity * 0.6;
+          ctx.strokeStyle = lighten(fill, 0.5);
+          ctx.lineWidth = 1;
           ctx.stroke();
         }
 
-        // Labels — readable, clean
-        const labelThreshold = node.data.is_hub ? 0.18 : (node.data.importance > 0.7 ? 0.25 : 0.4);
-        if (zoom > labelThreshold && finalOpacity > 0.15 && screenR > 1.5) {
-          const fontSize = clamp(12 * zoom, 10, 16);
-          ctx.font = `500 ${fontSize}px Inter, system-ui, sans-serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-
-          const labelOpacity = clamp((zoom - labelThreshold) / 0.25, 0, 0.85) * finalOpacity;
-          ctx.fillStyle = `rgba(210, 220, 235, ${labelOpacity.toFixed(3)})`;
-          ctx.fillText(node.data.label, sx, sy + screenR + 4);
+        // Hubs carry an orbit ring, so load-bearing concepts read at a glance.
+        if (node.data.is_hub && zoom > 0.2) {
+          ctx.globalAlpha = finalOpacity * 0.5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, screenR + 4, 0, Math.PI * 2);
+          ctx.strokeStyle = fill;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
         }
 
+        if (node.glowIntensity > 0.04) {
+          ctx.globalAlpha = node.glowIntensity * 0.55 * finalOpacity;
+          ctx.beginPath();
+          ctx.arc(sx, sy, screenR + 5 + node.glowIntensity * 6, 0, Math.PI * 2);
+          ctx.strokeStyle = lighten(fill, 0.35);
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        }
+
+        if (node.id === focusedId) {
+          ctx.globalAlpha = finalOpacity;
+          ctx.beginPath();
+          ctx.arc(sx, sy, screenR + 6, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(255,255,255,0.9)";
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          // A slow sonar pulse marks the focused concept without shouting.
+          if (motion && !isAmbient) {
+            const p = ((now - focusStartRef.current) / 2200) % 1;
+            ctx.globalAlpha = finalOpacity * (1 - p) * 0.45;
+            ctx.beginPath();
+            ctx.arc(sx, sy, screenR + 6 + p * 26, 0, Math.PI * 2);
+            ctx.strokeStyle = fill;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        }
+      }
+
+      ctx.globalAlpha = 1;
+
+      // ── Labels ──
+      // Own pass, so no node can paint over a label. Every label is collision
+      // checked against node discs, other labels and the domain titles; the
+      // more important concept wins and the loser drops out (or flips above
+      // its node when there's room there).
+      const placed: Box[] = [];
+
+      // Domain titles first: they're few and they anchor the reading.
+      if (regionLabels.length && zoom > 0.18) {
+        ctx.font = `600 10.5px Inter, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const ls = "letterSpacing" in ctx;
+        if (ls) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "1.6px";
+        for (const rl of regionLabels) {
+          const tw = ctx.measureText(rl.text).width;
+          const box = { l: rl.x - tw / 2 - 4, r: rl.x + tw / 2 + 4, t: rl.y - 8, b: rl.y + 8 };
+          if (placed.some((p) => overlaps(box, p))) continue;
+          placed.push(box);
+          ctx.globalAlpha = rl.alpha;
+          ctx.fillStyle = lighten(rl.color, 0.25);
+          ctx.fillText(rl.text, rl.x, rl.y);
+        }
+        if (ls) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "0px";
         ctx.globalAlpha = 1;
       }
 
-      // ── Domain labels at low zoom ──
-      if (zoom < 0.3) {
-        const domainGroups = new Map<string, { cx: number; cy: number; count: number }>();
-        for (const node of nodes) {
-          if (node.opacity < 0.1) continue;
-          const d = node.data.domain || "Unknown";
-          const g = domainGroups.get(d) || { cx: 0, cy: 0, count: 0 };
-          g.cx += node.x;
-          g.cy += node.y;
-          g.count++;
-          domainGroups.set(d, g);
-        }
+      if (s.showLabels && zoom > 0.12) {
+        const priority = (n: CanvasNode) =>
+          n.id === hoveredRef.current ? 4 :
+          n.id === focusedId ? 3 :
+          spotlight?.has(n.id) ? 2 :
+          highlightSet?.has(n.id) ? 1 : 0;
+        const ordered = nodes
+          .filter((n) => n.opacity > 0.15 && isVisible(n.id) && inViewport(n))
+          .sort((a, b) =>
+            priority(b) - priority(a) ||
+            (b.data.importance + b.degree * 0.02) - (a.data.importance + a.degree * 0.02));
 
-        for (const [domain, g] of domainGroups) {
-          if (g.count < 2) continue;
-          const cx = g.cx / g.count;
-          const cy = g.cy / g.count;
-          const [sx, sy] = toScreen(cx, cy);
-          const labelAlpha = clamp((0.3 - zoom) / 0.15, 0, 0.5);
+        // Node discs are obstacles for every label but their own.
+        const discs = ordered.map((n) => {
+          const r = n.radius * zoom + 2;
+          const x = toScreenX(n.x), y = toScreenY(n.y);
+          return { id: n.id, box: { l: x - r, r: x + r, t: y - r, b: y + r } };
+        });
 
-          ctx.font = `300 ${clamp(16 / zoom * 0.3, 12, 20)}px Inter, system-ui, sans-serif`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = `rgba(148, 163, 184, ${labelAlpha.toFixed(3)})`;
-          ctx.fillText(domain, sx, sy);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.lineJoin = "round";
+
+        for (const node of ordered) {
+          const dim = dimFor(node.id);
+          if (dim < 0.4) continue;
+          const pr = priority(node);
+          const strong = node.data.is_hub || node.data.importance >= 0.8;
+
+          // Zoomed out, only the concepts that carry the map keep a label.
+          if (!pr && zoom < 0.5 && !strong) continue;
+
+          const sx = toScreenX(node.x), sy = toScreenY(node.y);
+          const screenR = Math.max(node.radius * zoom, 1.4);
+          const fontSize = clamp((11 + node.data.importance * 2.5) * Math.sqrt(zoom), 10, 16.5);
+          const lineH = fontSize * 1.18;
+          ctx.font = `${strong || pr >= 3 ? 600 : 500} ${fontSize.toFixed(1)}px Inter, system-ui, sans-serif`;
+
+          const lines = node.lines;
+          let tw = 0;
+          for (const l of lines) tw = Math.max(tw, ctx.measureText(l).width);
+          const th = lines.length * lineH;
+
+          const below = { l: sx - tw / 2 - 3, r: sx + tw / 2 + 3, t: sy + screenR + 5, b: sy + screenR + 5 + th };
+          const above = { l: below.l, r: below.r, t: sy - screenR - 5 - th, b: sy - screenR - 5 };
+          const right = { l: sx + screenR + 6, r: sx + screenR + 12 + tw, t: sy - th / 2, b: sy + th / 2 };
+          const left = { l: sx - screenR - 12 - tw, r: sx - screenR - 6, t: sy - th / 2, b: sy + th / 2 };
+          if (below.r < -40 || below.l > w + 40 || above.t > h + 20 || below.b < -20) continue;
+
+          // Load-bearing concepts may sit over a minor node's disc; everything
+          // else has to find clear space.
+          const blocked = (box: Box) =>
+            placed.some((p) => overlaps(box, p)) ||
+            (!strong && discs.some((d) => d.id !== node.id && overlaps(box, d.box)));
+
+          let box: Box | null = null;
+          let side: "below" | "above" | "right" | "left" = "below";
+          for (const [name, cand] of [["below", below], ["above", above], ["right", right], ["left", left]] as const) {
+            if (!blocked(cand)) { box = cand; side = name; break; }
+          }
+          // The concept you're pointing at always gets its name, regardless.
+          if (!box && pr >= 3) box = below;
+          if (!box) continue;
+          placed.push(box);
+          // Side placements are drawn centred in their box like the others.
+          const lx = side === "right" || side === "left" ? (box.l + box.r) / 2 : sx;
+
+          const alpha = clamp(node.opacity * dim * globalAlpha, 0, 1);
+
+          if (pr >= 3) {
+            // Hovered / focused: a pill, so it reads over anything.
+            const px = 8, py = 4;
+            ctx.globalAlpha = alpha;
+            roundRect(ctx, box.l - px + 3, box.t - py, (box.r - box.l) + px * 2 - 6, th + py * 2, 7);
+            ctx.fillStyle = CANVAS.pill;
+            ctx.fill();
+            ctx.strokeStyle = `rgba(${hexToRgb(nodeColor(node.data.concept_type))}, 0.55)`;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = CANVAS.labelStrong;
+            lines.forEach((l, i) => ctx.fillText(l, lx, box!.t + i * lineH));
+            continue;
+          }
+
+          ctx.globalAlpha = alpha * 0.9;
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = CANVAS.labelHalo;
+          lines.forEach((l, i) => ctx.strokeText(l, lx, box!.t + i * lineH));
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = strong || pr ? CANVAS.labelStrong : CANVAS.label;
+          lines.forEach((l, i) => ctx.fillText(l, lx, box!.t + i * lineH));
         }
+        ctx.globalAlpha = 1;
+      }
+
+      // Relationship names on the lit links — lowest priority, placed last.
+      // A wide spotlight (a whole study tier) would sprout a pill on every link.
+      if (litEdges.length && zoom > 0.45 && !isAmbient && (!spotlight || spotlight.size <= 2)) {
+        ctx.font = `500 10px Inter, system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const { edge, sx, sy, cx: cxp, cy: cyp, tx, ty, alpha } of litEdges) {
+          if (edge.data.hierarchy_edge) continue;
+          const text = edge.data.relationship_type.replace(/_/g, " ");
+          const mx = quadAt(0.5, sx, cxp, tx), my = quadAt(0.5, sy, cyp, ty);
+          const tw = ctx.measureText(text).width;
+          const box = { l: mx - tw / 2 - 6, r: mx + tw / 2 + 6, t: my - 8, b: my + 8 };
+          if (placed.some((p) => overlaps(box, p))) continue;
+          placed.push(box);
+          const color = relationshipColor(edge.data.relationship_type);
+          ctx.globalAlpha = clamp(alpha, 0, 1) * 0.95;
+          roundRect(ctx, box.l, box.t, box.r - box.l, box.b - box.t, 8);
+          ctx.fillStyle = CANVAS.pill;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${hexToRgb(color)}, 0.45)`;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = lighten(color, 0.25);
+          ctx.fillText(text, mx, my + 0.5);
+        }
+        ctx.globalAlpha = 1;
       }
 
       ctx.restore();
@@ -470,137 +1074,241 @@ export default function KnowledgeCanvas({ graphData, onNodeFocus, focusedNodeId,
 
     rafRef.current = requestAnimationFrame(render);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [ready, focusedNodeId, reducedMotion]);
+  }, [ready, reducedMotion]);
 
-  // ── Mouse handlers ──
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
+  /* ── Pointer input ── (pointer events, so touch works) */
+
+  const pickNode = useCallback((clientX: number, clientY: number): CanvasNode | null => {
+    const world = screenToWorld(clientX, clientY);
+    const hit = spatialRef.current.nearest(world, HOVER_SLOP / cameraRef.current.zoom.current);
+    if (!hit) return null;
+    const visible = visibleRef.current;
+    if (visible && !visible.has(hit.id)) return null;
+    return nodeByIdRef.current.get(hit.id) ?? null;
+  }, [screenToWorld]);
+
+  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+    if (ambientRef.current) return;
+    const canvas = canvasRef.current;
+    canvas?.setPointerCapture(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const [p, q] = [...pointersRef.current.values()];
+      pinchRef.current = { dist: Math.hypot(p.x - q.x, p.y - q.y), zoom: cameraRef.current.zoom.target };
+      panRef.current.active = false;
+      dragNodeRef.current = null;
+      return;
+    }
+    if (pointersRef.current.size > 2) return;
+
+    momentumRef.current.active = false;
+    momentumRef.current.vx = 0;
+    momentumRef.current.vy = 0;
+
+    const node = pickNode(e.clientX, e.clientY);
+    if (node) {
+      dragNodeRef.current = { id: node.id, moved: false, startX: e.clientX, startY: e.clientY };
+      const sn = simRef.current?.nodeMap.get(node.id);
+      if (sn) sn.pinned = true;
+      if (canvas) canvas.style.cursor = "grabbing";
+      return;
+    }
+
+    panRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+    if (canvas) canvas.style.cursor = "grabbing";
+  }, [pickNode]);
+
+  const handlePointerMove = useCallback((e: React.PointerEvent) => {
+    if (ambientRef.current) return;
     const cam = cameraRef.current;
+    const canvas = canvasRef.current;
 
-    if (dragRef.current.active) {
-      const dx = e.clientX - dragRef.current.lastX;
-      const dy = e.clientY - dragRef.current.lastY;
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Pinch-to-zoom
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const [p, q] = [...pointersRef.current.values()];
+      const dist = Math.hypot(p.x - q.x, p.y - q.y);
+      cam.zoom.target = clamp(pinchRef.current.zoom * (dist / (pinchRef.current.dist || 1)), MIN_ZOOM, MAX_ZOOM);
+      return;
+    }
+
+    const drag = dragNodeRef.current;
+    if (drag) {
+      if (!drag.moved &&
+          Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > DRAG_THRESHOLD) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        const world = screenToWorld(e.clientX, e.clientY);
+        const sn = simRef.current?.nodeMap.get(drag.id);
+        if (sn) { sn.x = world.x; sn.y = world.y; sn.vx = 0; sn.vy = 0; }
+        // Without reheating, a settled sim is frozen and neighbours won't follow.
+        reheat(simRef.current, 0.32);
+      }
+      return;
+    }
+
+    if (panRef.current.active) {
+      const dx = e.clientX - panRef.current.lastX;
+      const dy = e.clientY - panRef.current.lastY;
       cam.x.current -= dx / cam.zoom.current;
       cam.y.current -= dy / cam.zoom.current;
       cam.x.target = cam.x.current;
       cam.y.target = cam.y.current;
       momentumRef.current.vx = dx;
       momentumRef.current.vy = dy;
-      dragRef.current.lastX = e.clientX;
-      dragRef.current.lastY = e.clientY;
+      panRef.current.lastX = e.clientX;
+      panRef.current.lastY = e.clientY;
       return;
     }
 
-    const worldPos = screenToWorld(e.clientX, e.clientY, cam);
-    const hit = spatialRef.current.nearest(worldPos, HOVER_RADIUS / cam.zoom.current);
-    hoveredRef.current = hit?.id ?? null;
+    const node = pickNode(e.clientX, e.clientY);
+    hoveredRef.current = node?.id ?? null;
+    if (canvas) canvas.style.cursor = node ? "pointer" : "grab";
+  }, [pickNode, screenToWorld]);
 
+  const handlePointerUp = useCallback((e: React.PointerEvent) => {
+    if (ambientRef.current) return;
     const canvas = canvasRef.current;
-    if (canvas) canvas.style.cursor = hit ? "pointer" : "grab";
-  }, []);
+    canvas?.releasePointerCapture?.(e.pointerId);
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
 
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    momentumRef.current.active = false;
-    momentumRef.current.vx = 0;
-    momentumRef.current.vy = 0;
+    const drag = dragNodeRef.current;
+    if (drag) {
+      const sn = simRef.current?.nodeMap.get(drag.id);
+      if (sn) sn.pinned = false;
+      dragNodeRef.current = null;
 
-    const cam = cameraRef.current;
-    const worldPos = screenToWorld(e.clientX, e.clientY, cam);
-    const hit = spatialRef.current.nearest(worldPos, HOVER_RADIUS / cam.zoom.current);
-
-    if (hit) {
-      const node = nodeByIdRef.current.get(hit.id);
-      if (node) {
-        const connectedEdges = edgesRef.current
-          .filter((edge) => edge.source === node.id || edge.target === node.id)
-          .map((edge) => edge.data);
-        onNodeFocus(node.data, connectedEdges);
+      // A press that never moved is a click: focus the concept.
+      if (!drag.moved) {
+        const node = nodeByIdRef.current.get(drag.id);
+        if (node) {
+          const connected = edgesRef.current
+            .filter((edge) => edge.source === node.id || edge.target === node.id)
+            .map((edge) => edge.data);
+          onNodeFocus(node.data, connected);
+        }
+      } else {
+        reheat(simRef.current, 0.2);
       }
+      if (canvas) canvas.style.cursor = "pointer";
       return;
     }
 
-    dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
-    const canvas = canvasRef.current;
-    if (canvas) canvas.style.cursor = "grabbing";
-  }, [onNodeFocus]);
-
-  const handleMouseUp = useCallback(() => {
-    if (dragRef.current.active) {
-      dragRef.current.active = false;
+    if (panRef.current.active) {
+      panRef.current.active = false;
       const mom = momentumRef.current;
-      if (Math.abs(mom.vx) > 1 || Math.abs(mom.vy) > 1) {
-        mom.active = true;
-      }
+      const moved = Math.abs(mom.vx) > 1 || Math.abs(mom.vy) > 1;
+      if (moved) mom.active = true;
+      else onNodeFocus(null, []);   // tap on empty space clears focus
     }
-    const canvas = canvasRef.current;
     if (canvas) canvas.style.cursor = hoveredRef.current ? "pointer" : "grab";
-  }, []);
-
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    const cam = cameraRef.current;
-    const factor = e.deltaY > 0 ? 0.88 : 1.14;
-    const newZoom = clamp(cam.zoom.target * factor, MIN_ZOOM, MAX_ZOOM);
-
-    const worldBefore = screenToWorld(e.clientX, e.clientY, cam);
-    cam.zoom.target = newZoom;
-
-    const hw = sizeRef.current.w / 2;
-    const hh = sizeRef.current.h / 2;
-    cam.x.target = worldBefore.x - (e.clientX - hw) / newZoom;
-    cam.y.target = worldBefore.y - (e.clientY - hh) / newZoom;
-  }, []);
-
-  const handleCanvasClick = useCallback((e: React.MouseEvent) => {
-    const cam = cameraRef.current;
-    const worldPos = screenToWorld(e.clientX, e.clientY, cam);
-    const hit = spatialRef.current.nearest(worldPos, HOVER_RADIUS / cam.zoom.current);
-    if (!hit) {
-      onNodeFocus(null, []);
-    }
   }, [onNodeFocus]);
 
+  const handlePointerLeave = useCallback(() => {
+    hoveredRef.current = null;
+    panRef.current.active = false;
+    pointersRef.current.clear();
+    pinchRef.current = null;
+    const drag = dragNodeRef.current;
+    if (drag) {
+      const sn = simRef.current?.nodeMap.get(drag.id);
+      if (sn) sn.pinned = false;
+      dragNodeRef.current = null;
+    }
+  }, []);
+
+  /** Double-click empty space to frame the whole graph again. */
+  const handleDoubleClick = useCallback((e: React.MouseEvent) => {
+    if (ambientRef.current) return;
+    if (!pickNode(e.clientX, e.clientY)) fitView(true);
+  }, [pickNode, fitView]);
+
+  /* React attaches onWheel passively, so preventDefault() there logs a warning
+     and does nothing. Bind it natively instead. */
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      if (ambientRef.current) return;
+      e.preventDefault();
+      const cam = cameraRef.current;
+      // Proportional to the scroll distance, so trackpads glide instead of
+      // jumping 14% per tiny event; ctrl+wheel is a trackpad pinch.
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const factor = Math.exp(clamp(-delta * (e.ctrlKey ? 0.01 : 0.0018), -0.5, 0.5));
+      const newZoom = clamp(cam.zoom.target * factor, MIN_ZOOM, MAX_ZOOM);
+      const before = screenToWorld(e.clientX, e.clientY);
+      cam.zoom.target = newZoom;
+      cam.x.target = before.x - (e.clientX - sizeRef.current.w / 2) / newZoom;
+      cam.y.target = before.y - (e.clientY - sizeRef.current.h / 2) / newZoom;
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [screenToWorld]);
+
+  // ── Controls exposed to the HUD ──
   const zoomIn = useCallback(() => {
     const cam = cameraRef.current;
-    cam.zoom.target = clamp(cam.zoom.target * 1.4, MIN_ZOOM, MAX_ZOOM);
+    cam.zoom.target = clamp(cam.zoom.target * 1.35, MIN_ZOOM, MAX_ZOOM);
   }, []);
-
   const zoomOut = useCallback(() => {
     const cam = cameraRef.current;
-    cam.zoom.target = clamp(cam.zoom.target * 0.7, MIN_ZOOM, MAX_ZOOM);
+    cam.zoom.target = clamp(cam.zoom.target / 1.35, MIN_ZOOM, MAX_ZOOM);
   }, []);
-
-  const fitView = useCallback(() => {
-    const nodes = nodesRef.current;
-    if (!nodes.length) return;
-    let cx = 0, cy = 0;
-    for (const n of nodes) { cx += n.x; cy += n.y; }
-    cx /= nodes.length; cy /= nodes.length;
-    setCameraTarget(cameraRef.current, cx, cy, 0.35);
+  const fitAndClear = useCallback(() => {
     onNodeFocus(null, []);
-  }, [onNodeFocus]);
+    panelsRef.current = { ...panelsRef.current, concept: false };
+    fitView(true);
+  }, [fitView, onNodeFocus]);
 
   useEffect(() => {
     if (!controlsRef) return;
-    controlsRef.current = { zoomIn, zoomOut, fitView };
+    controlsRef.current = { zoomIn, zoomOut, fitView: fitAndClear };
     return () => { controlsRef.current = null; };
-  }, [controlsRef, zoomIn, zoomOut, fitView]);
+  }, [controlsRef, zoomIn, zoomOut, fitAndClear]);
 
   return (
     <canvas
       ref={canvasRef}
       className="absolute inset-0"
+      aria-label="Interactive concept map"
+      role="img"
       style={{
-        cursor: "grab",
+        cursor: ambient ? "default" : "grab",
         opacity: ready ? 1 : 0,
         transition: "opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1)",
+        pointerEvents: ambient ? "none" : "auto",
+        touchAction: "none",
       }}
-      onMouseMove={handleMouseMove}
-      onMouseDown={handleMouseDown}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
-      onWheel={handleWheel}
-      onClick={handleCanvasClick}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onPointerLeave={handlePointerLeave}
+      onDoubleClick={handleDoubleClick}
     />
   );
+}
+
+/** Build an arrowhead path at the target end of a curve, backed off the rim. */
+function drawArrow(
+  ctx: CanvasRenderingContext2D, cx: number, cy: number, tx: number, ty: number, back: number, size: number,
+) {
+  const tanX = tx - cx, tanY = ty - cy;
+  const tl = Math.hypot(tanX, tanY) || 1;
+  const ux = tanX / tl, uy = tanY / tl;
+  const ax = tx - ux * back, ay = ty - uy * back;
+  const ang = Math.atan2(uy, ux);
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(ax - size * Math.cos(ang - 0.42), ay - size * Math.sin(ang - 0.42));
+  ctx.lineTo(ax - size * 0.65 * Math.cos(ang), ay - size * 0.65 * Math.sin(ang));
+  ctx.lineTo(ax - size * Math.cos(ang + 0.42), ay - size * Math.sin(ang + 0.42));
+  ctx.closePath();
 }

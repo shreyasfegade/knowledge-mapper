@@ -1,179 +1,195 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import type { GraphNode, GraphEdge } from "@/lib/api";
-
-const TYPE_META: Record<string, { label: string; cls: string }> = {
-  foundation:  { label: "Foundation",  cls: "type-badge-foundation" },
-  mechanism:   { label: "Mechanism",   cls: "type-badge-mechanism" },
-  process:     { label: "Process",     cls: "type-badge-process" },
-  application: { label: "Application", cls: "type-badge-application" },
-  abstraction: { label: "Abstraction", cls: "type-badge-abstraction" },
-  derived:     { label: "Derived",     cls: "type-badge-derived" },
-};
-
-const EDGE_LABEL_COLORS: Record<string, string> = {
-  prerequisite_of: "#50c888",
-  depends_on: "#5090e0",
-  causes: "#e06070",
-  influences: "#e0b040",
-  enables: "#40c0d8",
-  specializes: "#9878e0",
-  contrasts_with: "#e09040",
-  derived_from: "#7078e0",
-  part_of: "#40b8a0",
-  applies_to: "#50a8e0",
-  transforms_into: "#d868b0",
-  semantically_linked: "#7880a0",
-  hierarchy: "#505070",
-};
+import { typeStyle, relationshipColor, nodeColor } from "@/lib/palette";
 
 interface ConceptPanelProps {
   node: GraphNode | null;
   edges: GraphEdge[];
+  /** Every concept in the graph, so a connection can be named, not just typed. */
+  nodesById: Map<string, GraphNode>;
   onNavigate: (nodeId: string) => void;
   onDismiss: () => void;
+  /** Light a connection up on the canvas while it's hovered here. */
+  onHighlight?: (ids: string[] | null) => void;
+  /** Slide clear of the study drawer instead of sitting underneath it. */
+  offsetForStudy?: boolean;
 }
 
-export default function ConceptPanel({ node, edges, onNavigate, onDismiss }: ConceptPanelProps) {
+export default function ConceptPanel({
+  node, edges, nodesById, onNavigate, onDismiss, onHighlight, offsetForStudy = false,
+}: ConceptPanelProps) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  /* Strongest links first; hierarchy links only when there's nothing else. */
+  const displayEdges = useMemo(() => {
+    const semantic = edges.filter((e) => !e.hierarchy_edge);
+    const list = semantic.length > 0 ? semantic : edges.slice(0, 8);
+    return [...list].sort((a, b) => (b.strength || 0) - (a.strength || 0));
+  }, [edges]);
+
   if (!node) return null;
 
-  const typeMeta = TYPE_META[node.concept_type] || TYPE_META.abstraction;
+  const meta = typeStyle(node.concept_type);
   const imp = Math.round(node.importance * 100);
-
-  // Separate edges into meaningful vs hierarchy
-  const semanticEdges = edges.filter((e) => !e.hierarchy_edge);
-  const displayEdges = semanticEdges.length > 0 ? semanticEdges : edges.slice(0, 8);
+  const color = nodeColor(node.concept_type);
+  const outgoing = displayEdges.filter((e) => e.source === node.id).length;
 
   return (
-    <div className="absolute bottom-6 left-6 z-40 w-[340px] max-h-[60vh] overflow-hidden animate-crystallize">
-      <div className="glass-panel overflow-hidden">
+    /* Bottom sheet on phones, floating card from `sm` up. */
+    <div
+      key={node.id}
+      className={
+        "absolute z-40 animate-crystallize inset-x-0 bottom-0 max-h-[55vh] " +
+        "sm:inset-x-auto sm:top-20 sm:bottom-auto sm:w-[340px] sm:max-h-[calc(100dvh-7rem)] " +
+        "transition-[left] duration-300 " +
+        /* Below `md` the study drawer is itself a bottom sheet, so the two
+           would stack on top of each other — yield to it there. */
+        (offsetForStudy ? "max-md:hidden md:left-[392px]" : "sm:left-6")
+      }
+    >
+      <div className="glass-panel overflow-hidden flex flex-col max-h-[inherit]
+                      rounded-b-none sm:rounded-b-2xl">
+        {/* Colour bar ties the panel to the node you clicked. */}
+        <div className="h-[3px] shrink-0" style={{ background: `linear-gradient(90deg, ${color}, transparent)` }} />
+
         {/* Header */}
-        <div className="px-5 pt-4 pb-3 border-b border-white/[0.04]">
-          <div className="flex items-center gap-2 mb-2">
-            <span className={`type-badge ${typeMeta.cls}`}>{typeMeta.label}</span>
+        <div className="px-5 pt-4 pb-4 border-b shrink-0" style={{ borderColor: "var(--hairline)" }}>
+          <div className="flex items-center gap-1.5 mb-3">
+            <span className={`type-badge ${meta.badgeClass}`}>{meta.label}</span>
             {node.is_hub && (
               <span className="type-badge" style={{
-                color: "#e0b040",
-                borderColor: "rgba(220,170,50,0.25)",
-                background: "rgba(220,170,50,0.08)",
+                color: "#e8bd5a", borderColor: "rgba(220,170,50,0.3)", background: "rgba(220,170,50,0.10)",
               }}>Hub</span>
             )}
-            <span className="ml-auto text-[10px] font-mono" style={{ color: "var(--text-muted)" }}>
-              {node.abstraction_level}
-            </span>
+            <button
+              onClick={onDismiss}
+              title="Close (Esc)"
+              aria-label="Close concept panel"
+              className="ml-auto -mr-1.5 w-7 h-7 flex items-center justify-center rounded-lg hover-chip"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6} d="M6 18 18 6M6 6l12 12" />
+              </svg>
+            </button>
           </div>
 
-          <h3 className="text-[15px] font-semibold leading-snug" style={{ color: "var(--text-bright)" }}>
+          <h3 className="text-[17px] font-semibold leading-snug tracking-tight" style={{ color: "var(--text-bright)" }}>
             {node.label}
           </h3>
 
-          <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          <p className="mt-2 text-[12.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
             {node.summary}
           </p>
 
-          {/* Importance + Domain */}
-          <div className="mt-3 flex items-center gap-3">
-            <div className="flex-1">
-              <div className="h-[3px] rounded-full overflow-hidden" style={{ background: "var(--void-surface)" }}>
-                <div
-                  className="h-full rounded-full transition-all duration-700"
-                  style={{ width: `${imp}%`, background: "var(--accent)" }}
-                />
-              </div>
-            </div>
-            <span className="text-[10px] font-mono tabular-nums" style={{ color: "var(--text-muted)" }}>
-              {imp}%
-            </span>
-          </div>
-
-          <div className="mt-2 text-[10px]" style={{ color: "var(--text-muted)" }}>
-            {node.domain}
-            {node.educational_role && (
-              <span className="ml-2" style={{
-                color: node.educational_role === "central" ? "#60c080" :
-                       node.educational_role === "supporting" ? "var(--text-secondary)" : "var(--text-muted)"
-              }}>
-                · {node.educational_role}
+          {/* At-a-glance facts */}
+          <dl className="mt-4 grid grid-cols-3 gap-2">
+            <Stat label="Importance">
+              <span className="tabular-nums">{imp}</span>
+              <span className="text-[10px] ml-0.5" style={{ color: "var(--text-muted)" }}>%</span>
+            </Stat>
+            <Stat label="Links">
+              <span className="tabular-nums">{displayEdges.length}</span>
+              <span className="text-[10px] ml-1" style={{ color: "var(--text-muted)" }}>
+                {outgoing}↗ {displayEdges.length - outgoing}↙
               </span>
-            )}
+            </Stat>
+            <Stat label="Role">
+              <span className="capitalize">{node.educational_role || "—"}</span>
+            </Stat>
+          </dl>
+
+          <div className="mt-3 flex items-center gap-1.5 text-[11px] min-w-0" style={{ color: "var(--text-muted)" }}>
+            <svg className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6}
+                    d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
+            </svg>
+            <span className="truncate">{node.domain}</span>
           </div>
         </div>
 
         {/* Connections */}
         {displayEdges.length > 0 && (
-          <div className="px-5 py-3 max-h-[30vh] overflow-y-auto">
-            <div className="text-[10px] font-medium uppercase tracking-wider mb-2" style={{ color: "var(--text-muted)" }}>
-              Connections · {displayEdges.length}
+          <div className="px-3 py-3 overflow-y-auto min-h-0 flex-1" onMouseLeave={() => onHighlight?.(null)}>
+            <div className="px-2 text-[10px] font-medium uppercase tracking-[0.12em] mb-2"
+                 style={{ color: "var(--text-muted)" }}>
+              Connections
             </div>
             <div className="space-y-1">
               {displayEdges.map((edge) => {
                 const isSource = edge.source === node.id;
-                const connectedId = isSource ? edge.target : edge.source;
+                const otherId = isSource ? edge.target : edge.source;
+                const other = nodesById.get(otherId);
                 const rtype = edge.relationship_type.replace(/_/g, " ");
-                const rcolor = EDGE_LABEL_COLORS[edge.relationship_type] || EDGE_LABEL_COLORS.semantically_linked;
+                const rcolor = relationshipColor(edge.relationship_type);
+                const isOpen = expanded === edge.id;
 
                 return (
-                  <button
+                  <div
                     key={edge.id}
-                    onClick={() => onNavigate(connectedId)}
-                    className="w-full text-left flex flex-col gap-1 rounded-lg px-3 py-2
-                               transition-colors duration-200 group"
-                    style={{
-                      background: "rgba(10,12,24,0.4)",
-                      border: "1px solid rgba(40,44,68,0.15)",
-                    }}
-                    onMouseEnter={(e) => {
-                      (e.currentTarget as HTMLElement).style.borderColor = "rgba(90,109,212,0.25)";
-                    }}
-                    onMouseLeave={(e) => {
-                      (e.currentTarget as HTMLElement).style.borderColor = "rgba(40,44,68,0.15)";
-                    }}
+                    className="group rounded-xl px-2.5 py-2 hover-card"
+                    style={{ border: "1px solid transparent" }}
+                    onMouseEnter={() => onHighlight?.([node.id, otherId])}
                   >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="text-[9px] font-medium px-1.5 py-0.5 rounded-full shrink-0"
-                        style={{
-                          color: rcolor,
-                          background: `${rcolor}15`,
-                          border: `1px solid ${rcolor}30`,
-                        }}
-                      >
-                        {rtype}
-                      </span>
-                      <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <button
+                      onClick={() => onNavigate(otherId)}
+                      className="w-full text-left flex items-center gap-2 min-w-0"
+                      title={other ? `Go to ${other.label}` : undefined}
+                    >
+                      {/* Reads as a sentence: "this → enables → other" or "other → causes → this". */}
+                      <span className="text-[10px] shrink-0 w-3 text-center" style={{ color: "var(--text-muted)" }}
+                            aria-label={isSource ? "outgoing" : "incoming"}>
                         {isSource ? "→" : "←"}
                       </span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full shrink-0"
+                            style={{ color: rcolor, background: `${rcolor}18`, border: `1px solid ${rcolor}38` }}>
+                        {rtype}
+                      </span>
+                      <span className="h-2 w-2 rounded-full shrink-0"
+                            style={{ background: other ? nodeColor(other.concept_type) : "var(--text-ghost)" }} />
+                      <span className="text-[12.5px] font-medium truncate" style={{ color: "var(--text-primary)" }}>
+                        {other?.label ?? "Unknown concept"}
+                      </span>
                       {edge.cross_domain && (
-                        <span className="text-[9px] ml-auto shrink-0" style={{ color: "rgba(220,170,50,0.5)" }}>
+                        <span className="ml-auto text-[9px] uppercase tracking-wider shrink-0"
+                              title="Links two different domains"
+                              style={{ color: "rgba(232,189,90,0.75)" }}>
                           cross
                         </span>
                       )}
-                    </div>
+                    </button>
                     {edge.reasoning && (
-                      <p className="text-[11px] leading-snug line-clamp-2 pl-0.5" style={{ color: "var(--text-secondary)" }}>
-                        {edge.reasoning}
-                      </p>
+                      <button
+                        onClick={() => setExpanded(isOpen ? null : edge.id)}
+                        title={isOpen ? "Collapse" : "Read the full reasoning"}
+                        className="mt-1 w-full text-left pl-5"
+                      >
+                        <p className={`text-[11.5px] leading-relaxed ${isOpen ? "" : "line-clamp-2"}`}
+                           style={{ color: "var(--text-muted)" }}>
+                          {edge.reasoning}
+                        </p>
+                      </button>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
           </div>
         )}
-
-        {/* Footer */}
-        <div className="px-5 py-2.5 border-t border-white/[0.03]">
-          <button
-            onClick={onDismiss}
-            className="text-[10px] uppercase tracking-wider transition-colors duration-200"
-            style={{ color: "var(--text-muted)" }}
-            onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.color = "var(--text-secondary)"; }}
-            onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.color = "var(--text-muted)"; }}
-          >
-            Dismiss
-          </button>
-        </div>
       </div>
+    </div>
+  );
+}
+
+function Stat({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="rounded-lg px-2.5 py-2" style={{ background: "var(--void-raised)", border: "1px solid var(--hairline)" }}>
+      <dt className="text-[9.5px] uppercase tracking-[0.1em]" style={{ color: "var(--text-muted)" }}>{label}</dt>
+      <dd className="mt-0.5 text-[13px] font-semibold flex items-baseline" style={{ color: "var(--text-bright)" }}>
+        {children}
+      </dd>
     </div>
   );
 }

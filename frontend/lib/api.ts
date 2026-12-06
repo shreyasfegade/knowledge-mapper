@@ -1,13 +1,57 @@
+import { EXAMPLE_SUMMARIES, isExampleId, loadExample } from "./examples";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+/** How long to wait on a plain GET before deciding the backend isn't there. */
+const REQUEST_TIMEOUT_MS = 12_000;
+
+/**
+ * Turn a transport/HTTP failure into something worth showing a human.
+ *
+ * Raw response bodies used to be rendered verbatim in the UI, so a backend 500
+ * put a wall of HTML in front of the user.
+ */
+function friendlyError(status: number, body: string): string {
+  const snippet = body.trim().slice(0, 200);
+  if (status === 404) return "That graph could not be found — it may have been removed.";
+  if (status === 400 || status === 422) {
+    // These carry a real, human-written message from the backend.
+    return snippet || "The server could not process that document.";
+  }
+  if (status === 413) return "That file is too large. The limit is 50 MB.";
+  if (status === 429) return "The server is rate-limited right now. Try again in a moment.";
+  if (status >= 500) return "The server hit an error processing that. Try again in a moment.";
+  return snippet || `Request failed (${status}).`;
+}
+
+export class ApiUnreachableError extends Error {
+  constructor() {
+    super("Can't reach the processing server. Bundled examples still work.");
+    this.name = "ApiUnreachableError";
+  }
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_URL}${path}`, {
-    headers: { "Content-Type": "application/json", ...options?.headers },
-    ...options,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      headers: { "Content-Type": "application/json", ...options?.headers },
+      signal: controller.signal,
+      ...options,
+    });
+  } catch {
+    // Network failure, DNS failure, CORS rejection, or timeout — from the
+    // caller's point of view these are all "the backend isn't reachable".
+    throw new ApiUnreachableError();
+  } finally {
+    clearTimeout(timer);
+  }
+
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`API error ${res.status}: ${body}`);
+    throw new Error(friendlyError(res.status, await res.text().catch(() => "")));
   }
   return res.json();
 }
@@ -121,19 +165,14 @@ export interface UploadResponse {
   relationships?: Relationship[];
   hub_concepts?: HubConcept[];
   graph?: GraphData;
-}
-
-export interface DocumentSummary {
-  id: string;
-  filename: string;
-  title: string;
-  node_count: number;
-  edge_count: number;
-  created_at: string;
+  /** Set on the graphs bundled with the app; absent on user uploads. */
+  is_example?: boolean;
+  example_title?: string;
 }
 
 export interface ExampleSummary {
   id: string;
+  slug: string;
   title: string;
   summary: string;
   node_count: number;
@@ -168,15 +207,20 @@ export async function uploadDocument(
   if (apiKey && apiKey.trim()) headers["X-API-Key"] = apiKey.trim();
 
   try {
-    const res = await fetch(`${API_URL}/upload`, {
-      method: "POST",
-      body: formData,
-      headers,
-      signal: controller.signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        body: formData,
+        headers,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      throw new ApiUnreachableError();
+    }
     if (!res.ok) {
-      const body = await res.text();
-      throw new Error(`Upload failed: ${body}`);
+      throw new Error(friendlyError(res.status, await res.text().catch(() => "")));
     }
     const { job_id } = await res.json();
     
@@ -242,19 +286,24 @@ export async function uploadDocument(
   }
 }
 
-/** Fetch a previously processed document by id (for shareable links / reload). */
-export function getDocument(docId: string): Promise<UploadResponse> {
+/**
+ * Fetch a processed document by id.
+ *
+ * Example ids resolve from the bundle that ships with the app, so the demo
+ * graphs open instantly and keep working when the backend is down or cold.
+ * Only real, user-uploaded documents go over the network.
+ */
+export async function getDocument(docId: string): Promise<UploadResponse> {
+  if (isExampleId(docId)) return loadExample(docId);
   return request(`/document/${docId}`);
 }
 
-/** List recently processed documents. */
-export function listDocuments(): Promise<{ documents: DocumentSummary[] }> {
-  return request(`/documents`);
-}
-
-/** List the bundled example graphs for the landing gallery. */
-export function getExamples(): Promise<{ examples: ExampleSummary[] }> {
-  return request(`/examples`);
+/**
+ * The example gallery. Served straight from the bundle — synchronous, offline,
+ * and immune to a cold Railway dyno.
+ */
+export function getExamples(): ExampleSummary[] {
+  return EXAMPLE_SUMMARIES;
 }
 
 /** Backend health — includes whether the server has its own API key. */

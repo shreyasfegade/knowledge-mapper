@@ -2,65 +2,65 @@
 
 import { useMemo } from "react";
 import type { GraphData } from "@/lib/api";
-import { CONCEPT_TYPES, TYPE_STYLES } from "@/lib/palette";
 
 interface Props {
   graphData: GraphData | null;
-  hiddenTypes: string[];
-  onToggleType: (type: string) => void;
+  /** Domain name → colour, the same map the canvas paints with. */
+  domainColors: Map<string, string>;
+  hiddenDomains: string[];
+  onToggleDomain: (domain: string) => void;
   /** Shift clear of the study drawer. */
   offsetForStudy: boolean;
 }
 
 /**
- * Always-on key to the node colours. Without it, colour — the canvas's main
- * information channel — meant nothing until you found the settings panel.
- * Each entry also toggles that type on and off.
+ * Always-on key to the canvas colours, which mean domain. Each entry also
+ * shows or hides its domain. Concept-type filtering lives in Graph settings.
  */
-export default function Legend({ graphData, hiddenTypes, onToggleType, offsetForStudy }: Props) {
-  const types = useMemo(() => {
+export default function Legend({ graphData, domainColors, hiddenDomains, onToggleDomain, offsetForStudy }: Props) {
+  const domains = useMemo(() => {
     const counts = new Map<string, number>();
     for (const n of graphData?.nodes ?? []) {
-      counts.set(n.data.concept_type, (counts.get(n.data.concept_type) || 0) + 1);
+      if (n.data.domain) counts.set(n.data.domain, (counts.get(n.data.domain) || 0) + 1);
     }
-    return CONCEPT_TYPES.filter((t) => counts.has(t)).map((t) => ({ type: t, count: counts.get(t)! }));
-  }, [graphData]);
+    return [...domainColors.keys()].filter((d) => counts.has(d)).map((d) => ({ d, count: counts.get(d)! }));
+  }, [graphData, domainColors]);
 
-  if (types.length < 2) return null;
+  if (domains.length < 2) return null;
 
   return (
     <div
       className={
-        "absolute bottom-6 z-30 hidden sm:flex glass-panel-subtle items-center gap-0.5 p-1 " +
-        "animate-fade-in-up transition-[left] duration-300 " +
+        "ui-fade absolute bottom-6 z-30 hidden sm:flex glass-panel-subtle items-center gap-0.5 p-1 max-w-[calc(100vw-8rem)] " +
+        "animate-fade-in-up transition-[left,opacity] duration-300 " +
         (offsetForStudy ? "left-5 md:left-[392px]" : "left-5")
       }
       style={{ animationDelay: "0.35s" }}
       role="group"
-      aria-label="Concept types — click to show or hide"
+      aria-label="Domains — click to show or hide"
     >
-      {types.map(({ type, count }) => {
-        const hidden = hiddenTypes.includes(type);
-        const style = TYPE_STYLES[type];
+      {domains.map(({ d, count }) => {
+        const hidden = hiddenDomains.includes(d);
+        const color = domainColors.get(d)!;
         return (
           <button
-            key={type}
-            onClick={() => onToggleType(type)}
+            key={d}
+            onClick={() => onToggleDomain(d)}
             aria-pressed={!hidden}
-            title={`${hidden ? "Show" : "Hide"} ${style.label.toLowerCase()} concepts`}
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover-chip"
-            style={{ opacity: hidden ? 0.4 : 1 }}
+            title={`${hidden ? "Show" : "Hide"} ${d}`}
+            className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 hover-chip min-w-0"
+            style={{ opacity: hidden ? 0.38 : 1 }}
           >
             <span
-              className="h-2.5 w-2.5 rounded-full shrink-0 transition-transform"
+              className="h-2 w-2 rounded-full shrink-0"
               style={{
-                background: hidden ? "transparent" : style.node,
-                border: `1.5px solid ${style.node}`,
-                boxShadow: hidden ? "none" : `0 0 8px ${style.node}66`,
+                background: hidden ? "transparent" : color,
+                border: `1.5px solid ${color}`,
+                boxShadow: hidden ? "none" : `0 0 10px ${color}, 0 0 3px ${color}`,
               }}
             />
-            <span className="text-[11px] font-medium" style={{ color: "var(--text-primary)" }}>
-              {style.label}
+            <span className="text-[11px] font-medium truncate max-w-[14rem]" style={{ color: "var(--text-primary)" }}>
+              {d}
             </span>
             <span className="text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>{count}</span>
           </button>

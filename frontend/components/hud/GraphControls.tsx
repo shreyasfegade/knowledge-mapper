@@ -79,7 +79,7 @@ export default function GraphControls({ settings, onChange, graphData, hasFocus 
       <button
         onClick={() => setOpen(true)}
         title="Graph controls — filters, forces, display"
-        className="absolute top-20 right-5 z-30 glass-panel-subtle w-9 h-9 flex items-center justify-center
+        className="ui-fade absolute top-20 right-5 z-30 glass-panel-subtle w-9 h-9 flex items-center justify-center
                    transition-colors hover-chip animate-fade-in-up"
         style={{ color: "var(--text-secondary)" }}
       >
@@ -177,7 +177,7 @@ export default function GraphControls({ settings, onChange, graphData, hasFocus 
               style={{
                 background: settings.depth === d ? "var(--accent-soft)" : "var(--void-raised)",
                 color: settings.depth === d ? "var(--accent)" : "var(--text-muted)",
-                border: `1px solid ${settings.depth === d ? "rgba(123,143,248,0.3)" : "var(--glass-border)"}`,
+                border: `1px solid ${settings.depth === d ? "rgba(185,168,255,0.3)" : "var(--glass-border)"}`,
               }}
             >
               {d === 0 ? "All" : `${d} hop`}
@@ -260,7 +260,7 @@ function Check({ label, checked, onChange }: { label: string; checked: boolean; 
         className="w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 transition-colors"
         style={{
           background: checked ? "var(--accent-soft)" : "var(--void-surface)",
-          border: `1px solid ${checked ? "rgba(123,143,248,0.45)" : "var(--glass-border)"}`,
+          border: `1px solid ${checked ? "rgba(185,168,255,0.45)" : "var(--glass-border)"}`,
         }}
       >
         {checked && (

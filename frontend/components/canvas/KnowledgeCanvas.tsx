@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import type { GraphData, GraphNode, GraphEdge } from "@/lib/api";
 import {
-  CANVAS, nodeColor, relationshipColor, DIRECTED_RELATIONSHIPS, domainColor, orderDomains,
+  CANVAS, relationshipColor, DIRECTED_RELATIONSHIPS, domainColor, orderDomains, typeStyle,
 } from "@/lib/palette";
 import type { GraphSettings } from "@/components/hud/GraphControls";
 import {
@@ -72,6 +72,26 @@ interface CanvasEdge {
 
 interface Box { l: number; r: number; t: number; b: number }
 
+/** A background star: normalised position, size, brightness, parallax depth. */
+interface Star { x: number; y: number; r: number; a: number; depth: number; phase: number; speed: number }
+
+function makeStars(w: number, h: number): Star[] {
+  const count = Math.round(clamp((w * h) / 4200, 120, 520));
+  const stars: Star[] = [];
+  for (let i = 0; i < count; i++) {
+    const bright = Math.random() < 0.08;
+    stars.push({
+      x: Math.random(), y: Math.random(),
+      r: bright ? 0.9 + Math.random() * 0.7 : 0.35 + Math.random() * 0.55,
+      a: bright ? 0.55 + Math.random() * 0.35 : 0.12 + Math.random() * 0.3,
+      depth: 0.04 + Math.random() * 0.22,
+      phase: Math.random() * Math.PI * 2,
+      speed: 0.4 + Math.random() * 1.4,
+    });
+  }
+  return stars;
+}
+
 export interface CanvasControls {
   zoomIn: () => void;
   zoomOut: () => void;
@@ -97,7 +117,7 @@ interface Props {
 
 /** Sized by how connected a concept is, plus how important the model rated it. */
 function nodeRadius(importance: number, degree: number, isHub: boolean): number {
-  return 5 + Math.sqrt(degree) * 2.1 + importance * 4.5 + (isHub ? 2.5 : 0);
+  return 4 + Math.sqrt(degree) * 1.6 + importance * 3.4 + (isHub ? 2.2 : 0);
 }
 
 /** Wrap a label onto ≤2 lines, breaking on spaces, ellipsising the remainder. */
@@ -150,7 +170,6 @@ function shade(hex: string, amount: number): string {
   return v;
 }
 const lighten = (hex: string, amt: number) => shade(hex, amt);
-const darken = (hex: string, amt: number) => shade(hex, -amt);
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 const easeOutBack = (t: number) => {
@@ -162,26 +181,6 @@ const easeOutBack = (t: number) => {
 function quadAt(t: number, s: number, c: number, e: number): number {
   const u = 1 - t;
   return u * u * s + 2 * u * t * c + t * t * e;
-}
-
-/** Andrew's monotone chain. Returns points in counter-clockwise order. */
-function convexHull(points: Vec2[]): Vec2[] {
-  if (points.length < 3) return points.slice();
-  const p = points.slice().sort((a, b) => a.x - b.x || a.y - b.y);
-  const cross = (o: Vec2, a: Vec2, b: Vec2) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower: Vec2[] = [];
-  for (const pt of p) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], pt) <= 0) lower.pop();
-    lower.push(pt);
-  }
-  const upper: Vec2[] = [];
-  for (let i = p.length - 1; i >= 0; i--) {
-    const pt = p[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], pt) <= 0) upper.pop();
-    upper.push(pt);
-  }
-  upper.pop(); lower.pop();
-  return lower.concat(upper);
 }
 
 const overlaps = (a: Box, b: Box) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
@@ -215,7 +214,7 @@ export default function KnowledgeCanvas({
   highlightIds = null, conceptPanelOpen = false, studyPanelOpen = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const regionCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const starsRef = useRef<Star[]>([]);
   const rafRef = useRef(0);
   const cameraRef = useRef<CameraState>(createCamera(0, 0, 0.6));
   const momentumRef = useRef<MomentumState>(createMomentum(0.93));
@@ -503,10 +502,7 @@ export default function KnowledgeCanvas({
       canvas.style.width = `${w}px`;
       canvas.style.height = `${h}px`;
       sizeRef.current = { w, h };
-      const rc = regionCanvasRef.current ?? document.createElement("canvas");
-      rc.width = Math.ceil(w * dpr * 0.5);
-      rc.height = Math.ceil(h * dpr * 0.5);
-      regionCanvasRef.current = rc;
+      starsRef.current = makeStars(w, h);
     };
     resize();
     window.addEventListener("resize", resize);
@@ -585,32 +581,35 @@ export default function KnowledgeCanvas({
       const toScreenX = (wx: number) => (wx - cam.x.current) * zoom + hw;
       const toScreenY = (wy: number) => (wy - cam.y.current) * zoom + hh;
 
-      // ── Background: void, nebula, dot grid, vignette ──
+      // ── Background: deep space — washes, parallax starfield, vignette ──
       ctx.fillStyle = CANVAS.bg;
       ctx.fillRect(0, 0, w, h);
 
-      const neb1 = ctx.createRadialGradient(w * 0.22, h * 0.18, 0, w * 0.22, h * 0.18, Math.max(w, h) * 0.65);
-      neb1.addColorStop(0, CANVAS.nebulaA);
-      neb1.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = neb1;
-      ctx.fillRect(0, 0, w, h);
-      const neb2 = ctx.createRadialGradient(w * 0.85, h * 0.9, 0, w * 0.85, h * 0.9, Math.max(w, h) * 0.55);
-      neb2.addColorStop(0, CANVAS.nebulaB);
-      neb2.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = neb2;
-      ctx.fillRect(0, 0, w, h);
+      const wash = (x: number, y: number, r: number, color: string) => {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, color);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      };
+      const big = Math.max(w, h);
+      wash(w * 0.5, h * 0.46, big * 0.62, CANVAS.washCore);
+      wash(w * 0.16, h * 0.2, big * 0.45, CANVAS.washTeal);
+      wash(w * 0.84, h * 0.86, big * 0.42, CANVAS.washRose);
 
-      const dotSpacing = 40 * zoom;
-      if (dotSpacing > 14 && dotSpacing < 260) {
-        const ox = ((-cam.x.current * zoom + hw) % dotSpacing + dotSpacing) % dotSpacing;
-        const oy = ((-cam.y.current * zoom + hh) % dotSpacing + dotSpacing) % dotSpacing;
-        ctx.fillStyle = CANVAS.dotGrid;
-        for (let x = ox; x < w; x += dotSpacing) {
-          for (let y = oy; y < h; y += dotSpacing) ctx.fillRect(x, y, 1, 1);
-        }
+      // Stars drift a little with the camera (parallax), and twinkle slowly.
+      for (const st of starsRef.current) {
+        const px = ((st.x * w - cam.x.current * zoom * st.depth) % w + w) % w;
+        const py = ((st.y * h - cam.y.current * zoom * st.depth) % h + h) % h;
+        const tw = motion ? 0.72 + 0.28 * Math.sin(now * 0.001 * st.speed + st.phase) : 1;
+        ctx.globalAlpha = st.a * tw;
+        ctx.fillStyle = `rgb(${CANVAS.star})`;
+        if (st.r < 0.7) ctx.fillRect(px, py, st.r * 1.6, st.r * 1.6);
+        else { ctx.beginPath(); ctx.arc(px, py, st.r, 0, Math.PI * 2); ctx.fill(); }
       }
+      ctx.globalAlpha = 1;
 
-      const vign = ctx.createRadialGradient(hw, hh, Math.min(w, h) * 0.32, hw, hh, Math.max(w, h) * 0.8);
+      const vign = ctx.createRadialGradient(hw, hh, Math.min(w, h) * 0.35, hw, hh, big * 0.82);
       vign.addColorStop(0, "rgba(0,0,0,0)");
       vign.addColorStop(1, CANVAS.bgVignette);
       ctx.fillStyle = vign;
@@ -657,62 +656,54 @@ export default function KnowledgeCanvas({
         node.glowIntensity = lerp(node.glowIntensity, targetGlow, 0.14);
       }
 
-      // ── Domain regions ──
-      // Each domain's concepts are wrapped in a soft rounded hull. Drawn
-      // opaque into an offscreen buffer, then composited at low alpha, so the
-      // fill and the rounding stroke don't double up where they overlap.
-      const regionCanvas = regionCanvasRef.current;
+      // ── Domain nebulae ──
+      // Every concept breathes a soft cloud of its domain's colour, composited
+      // additively, so a domain reads as a glowing region of the sky rather
+      // than a box drawn around it.
       const regionLabels: { text: string; x: number; y: number; color: string; alpha: number }[] = [];
-      if (s.showRegions && domains.length > 1 && regionCanvas) {
-        const rctx = regionCanvas.getContext("2d");
-        const rs = regionCanvas.width / w;
-        if (rctx) {
-          for (let gi = 0; gi < domains.length; gi++) {
-            const members = nodes.filter((n) => n.group === gi && n.opacity > 0.05);
-            if (!members.length) continue;
-            const color = domainColor(gi);
-            const fade = members.reduce((m, n) => Math.max(m, n.opacity), 0);
-            const emphasis = spotlight
-              ? (members.some((n) => spotlight.has(n.id)) ? 1 : 0.35)
-              : highlightDomain
-                ? (domains[gi] === highlightDomain ? 1.25 : 0.5)
-                : 1;
+      if (s.showRegions && domains.length) {
+        ctx.globalCompositeOperation = "lighter";
+        for (let gi = 0; gi < domains.length; gi++) {
+          const members = nodes.filter((n) => n.group === gi && n.opacity > 0.05 && isVisible(n.id));
+          if (!members.length) continue;
+          const color = domainColor(gi);
+          const rgb = hexToRgb(color);
+          const fade = members.reduce((m, n) => Math.max(m, n.opacity), 0);
+          const emphasis = spotlight
+            ? (members.some((n) => spotlight.has(n.id)) ? 1 : 0.3)
+            : highlightDomain
+              ? (domains[gi] === highlightDomain ? 1.2 : 0.45)
+              : 1;
 
-            const pts = members.map((n) => ({ x: toScreenX(n.x) * rs, y: toScreenY(n.y) * rs }));
-            const hull = convexHull(pts);
-            const pad = REGION_PAD * zoom * rs;
+          for (const n of members) {
+            const sx = toScreenX(n.x), sy = toScreenY(n.y);
+            const r = (120 + n.data.importance * 80 + (n.data.is_hub ? 40 : 0)) * zoom;
+            if (sx + r < 0 || sx - r > w || sy + r < 0 || sy - r > h) continue;
+            const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+            const a = 0.055 * emphasis * n.opacity * globalAlpha;
+            g.addColorStop(0, `rgba(${rgb}, ${a.toFixed(3)})`);
+            g.addColorStop(0.45, `rgba(${rgb}, ${(a * 0.45).toFixed(3)})`);
+            g.addColorStop(1, `rgba(${rgb}, 0)`);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(sx, sy, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
-            rctx.setTransform(1, 0, 0, 1, 0, 0);
-            rctx.clearRect(0, 0, regionCanvas.width, regionCanvas.height);
-            rctx.fillStyle = color;
-            rctx.strokeStyle = color;
-            rctx.lineJoin = "round";
-            rctx.lineCap = "round";
-            rctx.lineWidth = pad * 2;
-            rctx.beginPath();
-            rctx.moveTo(hull[0].x, hull[0].y);
-            for (let i = 1; i < hull.length; i++) rctx.lineTo(hull[i].x, hull[i].y);
-            if (hull.length > 2) rctx.closePath();
-            else if (hull.length === 1) rctx.lineTo(hull[0].x + 0.01, hull[0].y);
-            rctx.stroke();
-            if (hull.length > 2) rctx.fill();
-
-            ctx.globalAlpha = 0.075 * emphasis * fade * globalAlpha;
-            ctx.drawImage(regionCanvas, 0, 0, w, h);
-
-            // Label sits on the region's top edge.
-            let top = Infinity, sumX = 0;
-            for (const n of members) { top = Math.min(top, n.y - n.radius); sumX += n.x; }
+          // Title floats above the cluster.
+          let top = Infinity, sumX = 0;
+          for (const n of members) { top = Math.min(top, n.y - n.radius); sumX += n.x; }
+          if (domains.length > 1) {
             regionLabels.push({
               text: domains[gi].toUpperCase(),
               x: toScreenX(sumX / members.length),
-              y: toScreenY(top) - REGION_PAD * zoom * 0.62,
+              y: toScreenY(top) - Math.max(26, REGION_PAD * zoom * 0.62),
               color,
-              alpha: clamp(0.78 * emphasis, 0, 0.95) * fade * globalAlpha,
+              alpha: clamp(0.8 * emphasis, 0, 0.95) * fade * globalAlpha,
             });
           }
-          ctx.globalAlpha = 1;
         }
+        ctx.globalCompositeOperation = "source-over";
       }
 
       // ── Edges ──
@@ -760,7 +751,7 @@ export default function KnowledgeCanvas({
             ? `rgba(${hexToRgb(relationshipColor(edge.data.relationship_type))}, 0.42)`
             : CANVAS.edge;
           ctx.setLineDash([]);
-          ctx.lineWidth = 0.55 + strength * 0.85;
+          ctx.lineWidth = 0.45 + strength * 0.55;
         }
         ctx.beginPath();
         ctx.moveTo(sx, sy);
@@ -776,43 +767,54 @@ export default function KnowledgeCanvas({
         }
       }
 
-      // Lit edges, over the resting ones: thicker, coloured end to end by the
-      // two concepts they join, directed, with particles showing the flow.
+      // Lit edges, over the resting ones: gold, as in the vault's graph, fading
+      // in from the source's own colour, directed, with sparks along the flow.
       for (const { edge, a, b, sx, sy, cx: cxp, cy: cyp, tx, ty, alpha } of litEdges) {
         const strength = edge.data.strength || 0.7;
         ctx.globalAlpha = clamp(alpha, 0, 1);
-        const grad = ctx.createLinearGradient(sx, sy, tx, ty);
-        grad.addColorStop(0, nodeColor(a.data.concept_type));
-        grad.addColorStop(1, nodeColor(b.data.concept_type));
-        ctx.strokeStyle = edge.data.hierarchy_edge ? "rgba(170,180,215,0.55)" : grad;
-        ctx.lineWidth = edge.data.hierarchy_edge ? 1 : 1.4 + strength * 1.3;
-        if (edge.data.hierarchy_edge) ctx.setLineDash([3, 4]);
+        if (edge.data.hierarchy_edge) {
+          ctx.strokeStyle = "rgba(255, 209, 102, 0.45)";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 4]);
+        } else {
+          const grad = ctx.createLinearGradient(sx, sy, tx, ty);
+          grad.addColorStop(0, `rgba(${hexToRgb(domainColor(a.group))}, 0.85)`);
+          grad.addColorStop(0.35, CANVAS.highlight);
+          grad.addColorStop(1, CANVAS.highlight);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = 1.1 + strength * 0.9;
+          ctx.shadowColor = "rgba(255, 209, 102, 0.55)";
+          ctx.shadowBlur = 6;
+        }
         ctx.beginPath();
         ctx.moveTo(sx, sy);
         ctx.quadraticCurveTo(cxp, cyp, tx, ty);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
 
         const directed = !edge.data.hierarchy_edge && DIRECTED_RELATIONSHIPS.has(edge.data.relationship_type);
         if (directed) {
-          drawArrow(ctx, cxp, cyp, tx, ty, b.radius * zoom + 3, clamp(6 + strength * 2.5, 6, 9) * clamp(zoom, 0.7, 1.3));
-          ctx.fillStyle = nodeColor(b.data.concept_type);
+          drawArrow(ctx, cxp, cyp, tx, ty, b.radius * zoom + 4, clamp(6 + strength * 2, 6, 8.5) * clamp(zoom, 0.7, 1.3));
+          ctx.fillStyle = CANVAS.highlight;
           ctx.fill();
 
           if (motion && !isAmbient) {
             const len = Math.hypot(tx - sx, ty - sy);
             const count = len > 220 ? 2 : 1;
-            ctx.fillStyle = "rgba(255,255,255,0.9)";
+            ctx.fillStyle = "#fff7e0";
+            ctx.shadowColor = "rgba(255, 209, 102, 0.9)";
+            ctx.shadowBlur = 8;
             for (let k = 0; k < count; k++) {
-              const t = ((now / 1600) + edge.phase + k / count) % 1;
-              // Keep particles off the node discs at either end.
+              const t = ((now / 1700) + edge.phase + k / count) % 1;
               const t2 = 0.08 + t * 0.84;
               const px = quadAt(t2, sx, cxp, tx), py = quadAt(t2, sy, cyp, ty);
-              ctx.globalAlpha = clamp(alpha, 0, 1) * Math.sin(t * Math.PI) * 0.85;
+              ctx.globalAlpha = clamp(alpha, 0, 1) * Math.sin(t * Math.PI);
               ctx.beginPath();
-              ctx.arc(px, py, 1.6, 0, Math.PI * 2);
+              ctx.arc(px, py, 1.5, 0, Math.PI * 2);
               ctx.fill();
             }
+            ctx.shadowBlur = 0;
           }
         }
       }
@@ -820,6 +822,8 @@ export default function KnowledgeCanvas({
       ctx.globalAlpha = 1;
 
       // ── Nodes ──
+      // Points of light, not glossy balls: a flat luminous disc in the domain's
+      // colour, a hot core, and an additive halo. Hubs burn brightest.
       for (const node of nodes) {
         if (node.opacity < 0.01) continue;
         if (!inViewport(node)) continue;
@@ -830,36 +834,35 @@ export default function KnowledgeCanvas({
         const dim = dimFor(node.id);
         const finalOpacity = node.opacity * dim * globalAlpha;
 
-        const fill = nodeColor(node.data.concept_type);
+        const fill = domainColor(node.group);
         const rgb = hexToRgb(fill);
+        const isHovered = hoveredRef.current === node.id;
 
-        /* Bloom: a soft radial falloff behind important nodes, stronger when
-           hovered or focused. This is what lifts the graph off flat clip-art. */
-        const bloom = (node.data.is_hub ? 0.55 : node.data.importance * 0.35) + node.glowIntensity * 0.8;
-        if (bloom > 0.08 && screenR > 2) {
-          const bloomR = screenR * (2.8 + node.glowIntensity * 1.6);
-          const g = ctx.createRadialGradient(sx, sy, screenR * 0.5, sx, sy, bloomR);
-          g.addColorStop(0, `rgba(${rgb}, ${(0.26 * bloom * finalOpacity).toFixed(3)})`);
-          g.addColorStop(0.5, `rgba(${rgb}, ${(0.08 * bloom * finalOpacity).toFixed(3)})`);
+        // Halo (additive).
+        const halo = (node.data.is_hub ? 0.9 : 0.35 + node.data.importance * 0.4) + node.glowIntensity * 0.7;
+        if (screenR > 1.5) {
+          const haloR = screenR * (node.data.is_hub ? 4.4 : 3.0) * (1 + node.glowIntensity * 0.35);
+          const g = ctx.createRadialGradient(sx, sy, screenR * 0.4, sx, sy, haloR);
+          g.addColorStop(0, `rgba(${rgb}, ${(0.42 * halo * finalOpacity).toFixed(3)})`);
+          g.addColorStop(0.35, `rgba(${rgb}, ${(0.12 * halo * finalOpacity).toFixed(3)})`);
           g.addColorStop(1, `rgba(${rgb}, 0)`);
+          ctx.globalCompositeOperation = "lighter";
           ctx.globalAlpha = 1;
           ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.arc(sx, sy, bloomR, 0, Math.PI * 2);
+          ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
           ctx.fill();
+          ctx.globalCompositeOperation = "source-over";
         }
 
-        // Body: a gentle top-lit gradient — enough depth to read as an object,
-        // not so much that it looks like a glossy button.
+        // Body: luminous from the centre out, never lit from one side.
         ctx.globalAlpha = finalOpacity;
-        if (screenR > 3.5) {
-          const body = ctx.createRadialGradient(
-            sx - screenR * 0.28, sy - screenR * 0.32, screenR * 0.1,
-            sx, sy, screenR,
-          );
-          body.addColorStop(0, lighten(fill, 0.26));
-          body.addColorStop(0.7, fill);
-          body.addColorStop(1, darken(fill, 0.16));
+        if (screenR > 3) {
+          const body = ctx.createRadialGradient(sx, sy, 0, sx, sy, screenR);
+          const core = node.data.is_hub || isHovered ? 0.72 : 0.42;
+          body.addColorStop(0, lighten(fill, core));
+          body.addColorStop(0.55, lighten(fill, 0.08));
+          body.addColorStop(1, fill);
           ctx.fillStyle = body;
         } else {
           ctx.fillStyle = fill;
@@ -868,51 +871,46 @@ export default function KnowledgeCanvas({
         ctx.arc(sx, sy, screenR, 0, Math.PI * 2);
         ctx.fill();
 
-        // Hairline rim lifts the node off the background.
-        if (screenR > 3) {
-          ctx.globalAlpha = finalOpacity * 0.6;
-          ctx.strokeStyle = lighten(fill, 0.5);
+        // A whisper of a rim keeps neighbouring discs from merging.
+        if (screenR > 4) {
+          ctx.globalAlpha = finalOpacity * 0.35;
+          ctx.strokeStyle = lighten(fill, 0.6);
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+
+        // Hubs: a faint orbit, so load-bearing concepts read at a glance.
+        if (node.data.is_hub && zoom > 0.2) {
+          ctx.globalAlpha = finalOpacity * 0.32;
+          ctx.beginPath();
+          ctx.arc(sx, sy, screenR + 5, 0, Math.PI * 2);
+          ctx.strokeStyle = lighten(fill, 0.3);
           ctx.lineWidth = 1;
           ctx.stroke();
         }
 
-        // Hubs carry an orbit ring, so load-bearing concepts read at a glance.
-        if (node.data.is_hub && zoom > 0.2) {
-          ctx.globalAlpha = finalOpacity * 0.5;
+        // Hover / focus: a gold ring, the same gold as the lit links.
+        if (node.glowIntensity > 0.04) {
+          ctx.globalAlpha = node.glowIntensity * 0.9 * finalOpacity;
           ctx.beginPath();
-          ctx.arc(sx, sy, screenR + 4, 0, Math.PI * 2);
-          ctx.strokeStyle = fill;
+          ctx.arc(sx, sy, screenR + 4 + node.glowIntensity * 2.5, 0, Math.PI * 2);
+          ctx.strokeStyle = CANVAS.highlight;
+          ctx.lineWidth = 1.4;
+          ctx.shadowColor = "rgba(255, 209, 102, 0.7)";
+          ctx.shadowBlur = 10;
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+        }
+
+        if (node.id === focusedId && motion && !isAmbient) {
+          // A slow sonar pulse marks the focused concept without shouting.
+          const p = ((now - focusStartRef.current) / 2400) % 1;
+          ctx.globalAlpha = finalOpacity * (1 - p) * 0.5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, screenR + 7 + p * 30, 0, Math.PI * 2);
+          ctx.strokeStyle = CANVAS.highlight;
           ctx.lineWidth = 1.2;
           ctx.stroke();
-        }
-
-        if (node.glowIntensity > 0.04) {
-          ctx.globalAlpha = node.glowIntensity * 0.55 * finalOpacity;
-          ctx.beginPath();
-          ctx.arc(sx, sy, screenR + 5 + node.glowIntensity * 6, 0, Math.PI * 2);
-          ctx.strokeStyle = lighten(fill, 0.35);
-          ctx.lineWidth = 1.3;
-          ctx.stroke();
-        }
-
-        if (node.id === focusedId) {
-          ctx.globalAlpha = finalOpacity;
-          ctx.beginPath();
-          ctx.arc(sx, sy, screenR + 6, 0, Math.PI * 2);
-          ctx.strokeStyle = "rgba(255,255,255,0.9)";
-          ctx.lineWidth = 1.8;
-          ctx.stroke();
-
-          // A slow sonar pulse marks the focused concept without shouting.
-          if (motion && !isAmbient) {
-            const p = ((now - focusStartRef.current) / 2200) % 1;
-            ctx.globalAlpha = finalOpacity * (1 - p) * 0.45;
-            ctx.beginPath();
-            ctx.arc(sx, sy, screenR + 6 + p * 26, 0, Math.PI * 2);
-            ctx.strokeStyle = fill;
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          }
         }
       }
 
@@ -927,19 +925,24 @@ export default function KnowledgeCanvas({
 
       // Domain titles first: they're few and they anchor the reading.
       if (regionLabels.length && zoom > 0.18) {
-        ctx.font = `600 10.5px Inter, system-ui, sans-serif`;
+        ctx.font = `600 10px Inter, system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         const ls = "letterSpacing" in ctx;
-        if (ls) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "1.6px";
+        if (ls) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "2.2px";
         for (const rl of regionLabels) {
           const tw = ctx.measureText(rl.text).width;
+          // Keep a long title on screen rather than letting it run off an edge.
+          rl.x = clamp(rl.x, tw / 2 + 12, Math.max(tw / 2 + 12, w - tw / 2 - 12));
           const box = { l: rl.x - tw / 2 - 4, r: rl.x + tw / 2 + 4, t: rl.y - 8, b: rl.y + 8 };
           if (placed.some((p) => overlaps(box, p))) continue;
           placed.push(box);
           ctx.globalAlpha = rl.alpha;
-          ctx.fillStyle = lighten(rl.color, 0.25);
+          ctx.fillStyle = lighten(rl.color, 0.35);
+          ctx.shadowColor = `rgba(${hexToRgb(rl.color)}, 0.6)`;
+          ctx.shadowBlur = 12;
           ctx.fillText(rl.text, rl.x, rl.y);
+          ctx.shadowBlur = 0;
         }
         if (ls) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "0px";
         ctx.globalAlpha = 1;
@@ -979,17 +982,18 @@ export default function KnowledgeCanvas({
 
           const sx = toScreenX(node.x), sy = toScreenY(node.y);
           const screenR = Math.max(node.radius * zoom, 1.4);
-          const fontSize = clamp((11 + node.data.importance * 2.5) * Math.sqrt(zoom), 10, 16.5);
+          const fontSize = clamp((10.5 + node.data.importance * 2) * Math.sqrt(zoom), 10, 15);
           const lineH = fontSize * 1.18;
-          ctx.font = `${strong || pr >= 3 ? 600 : 500} ${fontSize.toFixed(1)}px Inter, system-ui, sans-serif`;
+          ctx.font = `${pr >= 3 ? 600 : strong ? 500 : 400} ${fontSize.toFixed(1)}px Inter, system-ui, sans-serif`;
 
           const lines = node.lines;
           let tw = 0;
           for (const l of lines) tw = Math.max(tw, ctx.measureText(l).width);
           const th = lines.length * lineH;
+          const tagExtra = pr >= 3 ? 16 : 0;
 
-          const below = { l: sx - tw / 2 - 3, r: sx + tw / 2 + 3, t: sy + screenR + 5, b: sy + screenR + 5 + th };
-          const above = { l: below.l, r: below.r, t: sy - screenR - 5 - th, b: sy - screenR - 5 };
+          const below = { l: sx - tw / 2 - 3, r: sx + tw / 2 + 3, t: sy + screenR + 7, b: sy + screenR + 7 + th + tagExtra };
+          const above = { l: below.l, r: below.r, t: sy - screenR - 7 - th - tagExtra, b: sy - screenR - 7 };
           const right = { l: sx + screenR + 6, r: sx + screenR + 12 + tw, t: sy - th / 2, b: sy + th / 2 };
           const left = { l: sx - screenR - 12 - tw, r: sx - screenR - 6, t: sy - th / 2, b: sy + th / 2 };
           if (below.r < -40 || below.l > w + 40 || above.t > h + 20 || below.b < -20) continue;
@@ -1015,17 +1019,35 @@ export default function KnowledgeCanvas({
           const alpha = clamp(node.opacity * dim * globalAlpha, 0, 1);
 
           if (pr >= 3) {
-            // Hovered / focused: a pill, so it reads over anything.
-            const px = 8, py = 4;
+            // Hovered / focused: a tag with the concept's type underneath, so
+            // the type stays one glance away now that colour means domain.
+            const sub = `${typeStyle(node.data.concept_type).label}${node.data.is_hub ? " · hub" : ""}`;
+            const subSize = 9.5;
+            ctx.save();
+            ctx.font = `500 ${subSize}px Inter, system-ui, sans-serif`;
+            const subW = ctx.measureText(sub.toUpperCase()).width + sub.length * 0.9;
+            ctx.restore();
+            const pw = Math.max(box.r - box.l - 6, subW) + 18;
+            const ph = th + subSize + 13;
+            const pxl = lx - pw / 2;
+            const pyt = side === "above" ? box.b - ph + 4 : box.t - 5;
             ctx.globalAlpha = alpha;
-            roundRect(ctx, box.l - px + 3, box.t - py, (box.r - box.l) + px * 2 - 6, th + py * 2, 7);
+            roundRect(ctx, pxl, pyt, pw, ph, 8);
             ctx.fillStyle = CANVAS.pill;
             ctx.fill();
-            ctx.strokeStyle = `rgba(${hexToRgb(nodeColor(node.data.concept_type))}, 0.55)`;
+            ctx.strokeStyle = "rgba(255, 209, 102, 0.45)";
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.fillStyle = CANVAS.labelStrong;
-            lines.forEach((l, i) => ctx.fillText(l, lx, box!.t + i * lineH));
+            lines.forEach((l, i) => ctx.fillText(l, lx, pyt + 5 + i * lineH));
+            const fontNow = ctx.font;
+            ctx.font = `500 ${subSize}px Inter, system-ui, sans-serif`;
+            const lsOk = "letterSpacing" in ctx;
+            if (lsOk) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "0.9px";
+            ctx.fillStyle = `rgba(${hexToRgb(domainColor(node.group))}, 0.95)`;
+            ctx.fillText(sub.toUpperCase(), lx, pyt + 6 + th);
+            if (lsOk) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = "0px";
+            ctx.font = fontNow;
             continue;
           }
 

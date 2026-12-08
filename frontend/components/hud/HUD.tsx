@@ -42,7 +42,7 @@ export default function HUD({
       {/* Top-left: study toggle + document info, clearing the study drawer */}
       <div
         className={
-          "absolute top-5 z-30 flex items-center gap-2 animate-fade-in-up " +
+          "ui-fade absolute top-5 z-30 flex items-center gap-2 animate-fade-in-up " +
           "transition-[left] duration-300 " +
           (studyOpen ? "left-5 md:left-[392px]" : "left-5")
         }
@@ -53,7 +53,7 @@ export default function HUD({
           aria-pressed={studyOpen}
           className="glass-panel-subtle px-3 py-2 flex items-center gap-2 hover-border cursor-pointer shrink-0"
           style={studyOpen
-            ? { borderColor: "rgba(123,143,248,0.35)", background: "rgba(123,143,248,0.10)" }
+            ? { borderColor: "rgba(185,168,255,0.35)", background: "rgba(185,168,255,0.10)" }
             : undefined}
         >
           <svg className="h-3.5 w-3.5" style={{ color: studyOpen ? "var(--accent)" : "var(--text-secondary)" }}
@@ -87,7 +87,7 @@ export default function HUD({
       </div>
 
       {/* Top-right: actions */}
-      <div className="absolute top-5 right-5 z-30 flex items-center gap-2 animate-fade-in-up">
+      <div className="ui-fade absolute top-5 right-5 z-30 flex items-center gap-2 animate-fade-in-up">
         {shareEnabled && (
           <button
             onClick={handleCopy}
@@ -136,7 +136,7 @@ export default function HUD({
       </div>
 
       {/* Bottom-right: zoom controls */}
-      <div className="absolute bottom-6 right-5 z-30 glass-panel-subtle flex flex-col gap-0.5 p-1 animate-fade-in-up">
+      <div className="ui-fade absolute bottom-6 right-5 z-30 glass-panel-subtle flex flex-col gap-0.5 p-1 animate-fade-in-up">
         {[
           { d: "M12 5v14m7-7H5", label: "Zoom in (+)", fn: () => getControls()?.zoomIn() },
           { d: "M19 12H5", label: "Zoom out (−)", fn: () => getControls()?.zoomOut() },
@@ -162,8 +162,8 @@ export default function HUD({
       </div>
 
       {/* Bottom center: interaction hints */}
-      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30 animate-fade-in pointer-events-none
-                      hidden xl:flex items-center gap-3 whitespace-nowrap"
+      <div className="ui-fade absolute bottom-6 left-1/2 -translate-x-1/2 z-30 animate-fade-in pointer-events-none
+                      hidden 2xl:flex items-center gap-3 whitespace-nowrap"
            style={{ animationDelay: "0.8s" }}>
         <Hint keys={[modKey, "K"]} label="Search" />
         <Dot />

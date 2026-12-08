@@ -2,13 +2,15 @@
 
 import { useMemo, useState } from "react";
 import type { GraphNode, GraphEdge } from "@/lib/api";
-import { typeStyle, relationshipColor, nodeColor } from "@/lib/palette";
+import { typeStyle, relationshipColor } from "@/lib/palette";
 
 interface ConceptPanelProps {
   node: GraphNode | null;
   edges: GraphEdge[];
   /** Every concept in the graph, so a connection can be named, not just typed. */
   nodesById: Map<string, GraphNode>;
+  /** Domain → colour, matching the canvas. */
+  domainColors: Map<string, string>;
   onNavigate: (nodeId: string) => void;
   onDismiss: () => void;
   /** Light a connection up on the canvas while it's hovered here. */
@@ -18,7 +20,7 @@ interface ConceptPanelProps {
 }
 
 export default function ConceptPanel({
-  node, edges, nodesById, onNavigate, onDismiss, onHighlight, offsetForStudy = false,
+  node, edges, nodesById, domainColors, onNavigate, onDismiss, onHighlight, offsetForStudy = false,
 }: ConceptPanelProps) {
   const [expanded, setExpanded] = useState<string | null>(null);
 
@@ -33,7 +35,8 @@ export default function ConceptPanel({
 
   const meta = typeStyle(node.concept_type);
   const imp = Math.round(node.importance * 100);
-  const color = nodeColor(node.concept_type);
+  const colorOf = (d: string) => domainColors.get(d) ?? "#8b8fa8";
+  const color = colorOf(node.domain);
   const outgoing = displayEdges.filter((e) => e.source === node.id).length;
 
   return (
@@ -102,11 +105,8 @@ export default function ConceptPanel({
           </dl>
 
           <div className="mt-3 flex items-center gap-1.5 text-[11px] min-w-0" style={{ color: "var(--text-muted)" }}>
-            <svg className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.6}
-                    d="M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z" />
-            </svg>
-            <span className="truncate">{node.domain}</span>
+            <span className="h-2 w-2 rounded-full shrink-0" style={{ background: color, boxShadow: `0 0 8px ${color}` }} />
+            <span className="truncate" style={{ color: "var(--text-secondary)" }}>{node.domain}</span>
           </div>
         </div>
 
@@ -148,7 +148,8 @@ export default function ConceptPanel({
                         {rtype}
                       </span>
                       <span className="h-2 w-2 rounded-full shrink-0"
-                            style={{ background: other ? nodeColor(other.concept_type) : "var(--text-ghost)" }} />
+                            style={{ background: other ? colorOf(other.domain) : "var(--text-ghost)",
+                                     boxShadow: other ? `0 0 6px ${colorOf(other.domain)}` : "none" }} />
                       <span className="text-[12.5px] font-medium truncate" style={{ color: "var(--text-primary)" }}>
                         {other?.label ?? "Unknown concept"}
                       </span>

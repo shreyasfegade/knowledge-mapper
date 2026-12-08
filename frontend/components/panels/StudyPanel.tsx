@@ -3,7 +3,6 @@
 import { useMemo, useState } from "react";
 import type { UploadResponse, GraphData, GraphNode } from "@/lib/api";
 import { computeStudyPath, flattenPath } from "@/lib/studyPath";
-import { nodeColor, typeStyle, CONCEPT_TYPES } from "@/lib/palette";
 
 type Tab = "overview" | "path" | "themes" | "domains";
 
@@ -12,6 +11,7 @@ interface Props {
   onClose: () => void;
   result: UploadResponse | null;
   graphData: GraphData | null;
+  domainColors: Map<string, string>;
   onNavigate: (id: string) => void;
   /** Light concepts up on the canvas while they're hovered in here. */
   onHighlight: (ids: string[] | null) => void;
@@ -25,7 +25,7 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 export default function StudyPanel({
-  open, onClose, result, graphData, onNavigate, onHighlight,
+  open, onClose, result, graphData, domainColors, onNavigate, onHighlight,
 }: Props) {
   const [tab, setTab] = useState<Tab>("overview");
 
@@ -38,11 +38,7 @@ export default function StudyPanel({
     return m;
   }, [graphData]);
 
-  // The footer key lists the types this map actually uses, not a fixed four.
-  const typesPresent = useMemo(() => {
-    const seen = new Set((graphData?.nodes ?? []).map((n) => n.data.concept_type));
-    return CONCEPT_TYPES.filter((t) => seen.has(t));
-  }, [graphData]);
+  const colorOf = (d: string) => domainColors.get(d) ?? "#8b8fa8";
 
   if (!open) return null;
 
@@ -83,7 +79,7 @@ export default function StudyPanel({
                 style={{
                   background: tab === t.id ? "var(--accent-soft)" : "transparent",
                   color: tab === t.id ? "var(--accent)" : "var(--text-muted)",
-                  border: `1px solid ${tab === t.id ? "rgba(123,143,248,0.28)" : "transparent"}`,
+                  border: `1px solid ${tab === t.id ? "rgba(185,168,255,0.28)" : "transparent"}`,
                 }}
               >
                 {t.label}
@@ -122,7 +118,7 @@ export default function StudyPanel({
                         >
                           <div className="flex items-center gap-2">
                             <span className="h-2 w-2 rounded-full shrink-0"
-                                  style={{ background: node ? nodeColor(node.concept_type) : "var(--text-ghost)" }} />
+                                  style={{ background: node ? colorOf(node.domain) : "var(--text-ghost)" }} />
                             <span className="text-[12px] font-medium" style={{ color: "var(--text-primary)" }}>
                               {rc.name}
                             </span>
@@ -172,7 +168,7 @@ export default function StudyPanel({
                     <div className="flex items-center gap-2 mb-1.5">
                       <span className="flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-medium tabular-nums shrink-0"
                             style={{ background: "var(--accent-soft)", color: "var(--accent)",
-                                     border: "1px solid rgba(123,143,248,0.25)" }}>
+                                     border: "1px solid rgba(185,168,255,0.25)" }}>
                         {t.tier + 1}
                       </span>
                       <div className="h-px flex-1" style={{ background: "var(--glass-border)" }} />
@@ -192,7 +188,7 @@ export default function StudyPanel({
                                    color: "var(--text-primary)" }}
                         >
                           <span className="h-2 w-2 rounded-full shrink-0"
-                                style={{ background: nodeColor(n.concept_type) }} />
+                                style={{ background: colorOf(n.domain), boxShadow: `0 0 6px ${colorOf(n.domain)}` }} />
                           {n.label}
                         </button>
                       ))}
@@ -294,10 +290,10 @@ export default function StudyPanel({
         {/* Footer legend */}
         <div className="px-5 py-2.5 shrink-0 border-t flex items-center gap-3 flex-wrap"
              style={{ borderColor: "rgba(255,255,255,0.04)" }}>
-          {typesPresent.map((t) => (
-            <span key={t} className="flex items-center gap-1.5 text-[9px]" style={{ color: "var(--text-ghost)" }}>
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: nodeColor(t) }} />
-              {typeStyle(t).label}
+          {[...domainColors.entries()].map(([d, c]) => (
+            <span key={d} className="flex items-center gap-1.5 text-[10px] min-w-0" style={{ color: "var(--text-muted)" }}>
+              <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ background: c, boxShadow: `0 0 6px ${c}` }} />
+              <span className="truncate max-w-[9rem]">{d}</span>
             </span>
           ))}
         </div>

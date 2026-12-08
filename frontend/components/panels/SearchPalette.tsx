@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { nodeColor, typeStyle } from "@/lib/palette";
+import { typeStyle } from "@/lib/palette";
 
 /** Keep the rendered list and the keyboard cursor over the same set of rows. */
 const MAX_RESULTS = 10;
@@ -16,11 +16,12 @@ interface SearchResult {
 interface SearchPaletteProps {
   visible: boolean;
   items: SearchResult[];
+  domainColors: Map<string, string>;
   onSelect: (id: string) => void;
   onClose: () => void;
 }
 
-export default function SearchPalette({ visible, items, onSelect, onClose }: SearchPaletteProps) {
+export default function SearchPalette({ visible, items, domainColors, onSelect, onClose }: SearchPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -112,13 +113,14 @@ export default function SearchPalette({ visible, items, onSelect, onClose }: Sea
                 onClick={() => { onSelect(item.id); onClose(); }}
                 className="w-full text-left px-4 py-2.5 flex items-center gap-3 transition-colors duration-100"
                 style={{
-                  background: i === selectedIndex ? "rgba(123,143,248,0.06)" : "transparent",
+                  background: i === selectedIndex ? "rgba(185,168,255,0.06)" : "transparent",
                 }}
                 onMouseEnter={() => setSelectedIndex(i)}
               >
                 {/* Same colour the concept has on the canvas. */}
                 <div className="h-2 w-2 rounded-full shrink-0"
-                     style={{ background: nodeColor(item.concept_type) }} />
+                     style={{ background: domainColors.get(item.domain) ?? "#8b8fa8",
+                              boxShadow: `0 0 8px ${domainColors.get(item.domain) ?? "transparent"}` }} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm truncate" style={{ color: "var(--text-bright)" }}>
                     {item.label}

@@ -84,33 +84,45 @@ export const DIRECTED_RELATIONSHIPS = new Set([
 ]);
 
 /* ── Canvas surface colours ──
-   Kept here so the canvas and the CSS can't drift apart again. These mirror the
-   --void-* custom properties in globals.css. */
+   Deep space, after the Second Brain vault's graph: near-black with a violet
+   core, hairline links, and gold reserved for "this is what you're pointing
+   at". These mirror the --void-* custom properties in globals.css. */
 export const CANVAS = {
-  bg: "#080a11",
-  bgVignette: "#04050a",
-  dotGrid: "rgba(120, 135, 180, 0.06)",
-  /* Resting links are deliberately quiet: these graphs carry 3–4 links per
-     concept, and at full strength they read as a hairball. Links light up
-     when a concept is hovered or focused instead. */
-  edge: "rgba(150, 165, 200, 0.22)",
-  edgeHierarchy: "rgba(130, 140, 180, 0.16)",
-  label: "rgba(214, 220, 238, 0.86)",
-  labelStrong: "rgba(240, 243, 252, 0.98)",
-  labelHalo: "rgba(8, 10, 17, 0.92)",
-  pill: "rgba(13, 16, 27, 0.92)",
-  nebulaA: "rgba(96, 104, 230, 0.07)",
-  nebulaB: "rgba(40, 170, 180, 0.045)",
+  bg: "#04040b",
+  bgVignette: "#010104",
+  washCore: "rgba(124, 58, 237, 0.13)",
+  washTeal: "rgba(14, 116, 144, 0.07)",
+  washRose: "rgba(244, 114, 182, 0.055)",
+  /* Resting links are hairlines; they light up gold on hover/focus instead. */
+  edge: "rgba(132, 138, 196, 0.16)",
+  edgeHierarchy: "rgba(132, 138, 196, 0.10)",
+  highlight: "#ffd166",
+  label: "rgba(222, 226, 240, 0.82)",
+  labelStrong: "rgba(244, 246, 252, 0.98)",
+  labelHalo: "rgba(4, 4, 11, 0.94)",
+  pill: "rgba(10, 10, 22, 0.88)",
+  star: "220, 226, 255",
 } as const;
 
 /**
- * Domain territories. Muted and kept away from the six concept-type hues so a
- * region tint never reads as a concept type.
+ * Domain colours: the graph's one colour system. Saturated, luminous hues
+ * (the vault's palette) so a domain reads as a glowing cluster of its own.
+ * Concept type is carried by the panel badge and the hover tag instead.
  */
-const DOMAIN_HUES = ["#6f7cf2", "#3eb39c", "#d79a4a", "#c56aa8", "#4fa3d9", "#9a86d6", "#b0b45a", "#d0766a"];
+const DOMAIN_HUES = [
+  "#22d3ee", // cyan
+  "#f0509a", // magenta
+  "#a78bfa", // violet
+  "#fbbf24", // amber
+  "#34d399", // emerald
+  "#fb923c", // orange
+  "#60a5fa", // sky
+  "#fb7185", // rose
+];
 
 export function domainColor(index: number): string {
-  return DOMAIN_HUES[((index % DOMAIN_HUES.length) + DOMAIN_HUES.length) % DOMAIN_HUES.length];
+  if (index < 0) return "#8b8fa8";
+  return DOMAIN_HUES[index % DOMAIN_HUES.length];
 }
 
 /** Domains ordered by size, largest first — the stable index for domainColor. */
@@ -118,4 +130,9 @@ export function orderDomains(domains: (string | null | undefined)[]): string[] {
   const counts = new Map<string, number>();
   for (const d of domains) if (d) counts.set(d, (counts.get(d) || 0) + 1);
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([d]) => d);
+}
+
+/** Domain name → colour, for every panel that has to match the canvas. */
+export function domainColorMap(domains: (string | null | undefined)[]): Map<string, string> {
+  return new Map(orderDomains(domains).map((d, i) => [d, domainColor(i)]));
 }

@@ -94,7 +94,7 @@ export default function UploadPanel({
          strongest thing on the page. No backdrop-filter here: nesting one
          under the card's own blur made Chromium composite the canvas on top
          of the card's text. */
-      style={{ background: "radial-gradient(ellipse at center, rgba(4,5,10,0.30) 0%, rgba(4,5,10,0.62) 100%)" }}
+      style={{ background: "radial-gradient(ellipse at center, rgba(4,4,11,0.42) 0%, rgba(4,4,11,0.12) 45%, rgba(4,4,11,0.5) 100%)" }}
       onMouseDown={(e) => {
         // Click the backdrop to dismiss into the live graph behind it.
         if (e.target === e.currentTarget && onDismiss && !isProcessing) onDismiss();
@@ -113,17 +113,17 @@ export default function UploadPanel({
           {/* The mark is a tiny graph — the product in one glyph. */}
           <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl"
                style={{
-                 background: "linear-gradient(140deg, rgba(123,143,248,0.22), rgba(79,192,224,0.10))",
-                 border: "1px solid rgba(123,143,248,0.28)",
-                 boxShadow: "0 0 28px rgba(123,143,248,0.18)",
+                 background: "radial-gradient(circle at 50% 40%, rgba(124,58,237,0.35), rgba(14,116,144,0.12) 70%)",
+                 border: "1px solid rgba(185,168,255,0.28)",
+                 boxShadow: "0 0 28px rgba(185,168,255,0.18)",
                }}>
             <svg className="h-6 w-6" viewBox="0 0 24 24" fill="none">
               <path d="M6 7.5 12 5l6 4.5M6 7.5l2 9.5m10-7.5-2 8M8 17l8-.5M12 5l-4 12" stroke="rgba(200,206,255,0.55)" strokeWidth="1.1" />
-              <circle cx="6" cy="7.5" r="2.2" fill="#8b8bf0" />
-              <circle cx="12" cy="5" r="1.7" fill="#4fc0e0" />
-              <circle cx="18" cy="9.5" r="2" fill="#5ec98a" />
-              <circle cx="8" cy="17" r="1.9" fill="#e0a848" />
-              <circle cx="16" cy="16.5" r="2.3" fill="#a878e8" />
+              <circle cx="6" cy="7.5" r="2.2" fill="#a78bfa" />
+              <circle cx="12" cy="5" r="1.7" fill="#22d3ee" />
+              <circle cx="18" cy="9.5" r="2" fill="#34d399" />
+              <circle cx="8" cy="17" r="1.9" fill="#fbbf24" />
+              <circle cx="16" cy="16.5" r="2.3" fill="#f0509a" />
             </svg>
           </div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em]" style={{ color: "var(--text-bright)" }}>
@@ -138,7 +138,7 @@ export default function UploadPanel({
           {isProcessing ? (
             <div className="rounded-xl p-10 text-center" style={{ background: "var(--void-raised)", border: "1px solid var(--glass-border)" }}>
               <div className="mx-auto h-8 w-8 rounded-full border-2 animate-spin mb-4"
-                   style={{ borderColor: "rgba(123,143,248,0.15)", borderTopColor: "var(--accent)" }} />
+                   style={{ borderColor: "rgba(185,168,255,0.15)", borderTopColor: "var(--accent)" }} />
               <p className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
                 {progressMessage || "Analyzing document structure..."}
               </p>
@@ -206,9 +206,9 @@ export default function UploadPanel({
                 }}
                 className="cursor-pointer rounded-xl px-6 py-5 text-center transition-all duration-300 flex items-center gap-4"
                 style={{
-                  background: dragging ? "rgba(123,143,248,0.04)" : "var(--void-raised)",
-                  border: `1px solid ${dragging ? "rgba(123,143,248,0.3)" : "var(--glass-border)"}`,
-                  boxShadow: dragging ? "0 0 40px rgba(123,143,248,0.08)" : "none",
+                  background: dragging ? "rgba(185,168,255,0.04)" : "var(--void-raised)",
+                  border: `1px solid ${dragging ? "rgba(185,168,255,0.3)" : "var(--glass-border)"}`,
+                  boxShadow: dragging ? "0 0 40px rgba(185,168,255,0.08)" : "none",
                   opacity: uploadDisabled ? 0.55 : 1,
                 }}
               >

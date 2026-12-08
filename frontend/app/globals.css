@@ -11,30 +11,32 @@
 
 :root {
   /* Void — the deepest background. Matches CANVAS.bg in lib/palette.ts. */
-  --void: #080a11;
-  --void-raised: #0d1018;
-  --void-surface: #141824;
+  --void: #04040b;
+  --void-raised: #0b0b17;
+  --void-surface: #13131f;
 
   /* Text hierarchy. Raised from the original ramp, where "muted" and "ghost"
      sat below 3:1 on the void and most secondary copy was hard to read. */
-  --text-bright: #eef0f8;
-  --text-primary: #cdd0e4;
-  --text-secondary: #9a9dbe;
-  --text-muted: #7579a0;
-  --text-ghost: #50547a;
-  --hairline: rgba(255, 255, 255, 0.06);
+  --text-bright: #f1f2f9;
+  --text-primary: #d3d5e6;
+  --text-secondary: #9c9eb8;
+  --text-muted: #73758f;
+  --text-ghost: #4d4f66;
+  --hairline: rgba(255, 255, 255, 0.07);
+  --gold: #ffd166;
 
   /* Accent — interactive chrome only */
-  --accent: #7b8ff8;
-  --accent-dim: #5a6dd4;
-  --accent-soft: rgba(123, 143, 248, 0.12);
-  --accent-glow: rgba(123, 143, 248, 0.06);
+  --accent: #b9a8ff;
+  --accent-dim: #8f7cf0;
+  --accent-soft: rgba(185, 168, 255, 0.12);
+  --accent-glow: rgba(185, 168, 255, 0.06);
 
   /* Glass panels */
-  --glass-bg: rgba(11, 13, 23, 0.86);
-  --glass-border: rgba(62, 70, 108, 0.42);
-  --glass-border-hover: rgba(90, 109, 212, 0.32);
-  --glass-shadow: 0 8px 40px rgba(0, 0, 0, 0.55), 0 0 60px rgba(90, 110, 200, 0.05);
+  /* Glass: dark, translucent, hairline-edged, lit along its top edge. */
+  --glass-bg: rgba(12, 12, 24, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.075);
+  --glass-border-hover: rgba(185, 168, 255, 0.32);
+  --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.045) inset, 0 18px 50px rgba(0, 0, 0, 0.5);
 
   /* Concept types — the badge tints. The node fills that pair with these live
      in lib/palette.ts (TYPE_STYLES.node) and are the brighter variants. */
@@ -78,7 +80,7 @@ body {
 }
 
 ::selection {
-  background: rgba(123, 143, 248, 0.25);
+  background: rgba(185, 168, 255, 0.25);
   color: #fff;
 }
 
@@ -104,26 +106,31 @@ body {
 
 .glass-panel {
   background: var(--glass-bg);
-  backdrop-filter: blur(24px) saturate(1.2);
-  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
   border: 1px solid var(--glass-border);
   border-radius: 16px;
   box-shadow: var(--glass-shadow);
 }
 
 .glass-panel-subtle {
-  background: rgba(12, 14, 25, 0.74);
-  backdrop-filter: blur(16px) saturate(1.1);
-  -webkit-backdrop-filter: blur(16px) saturate(1.1);
-  border: 1px solid rgba(70, 78, 115, 0.34);
+  background: rgba(12, 12, 24, 0.55);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 12px;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 30px rgba(0, 0, 0, 0.35);
 }
+
+/* Chrome steps back while you look at the map, and returns the moment you
+   move — the same idle dimming as the Second Brain explorer. */
+.ui-fade { transition: opacity 0.6s var(--settle-ease); }
+.ui-idle .ui-fade:not(:hover):not(:focus-within) { opacity: 0.18; }
 
 /* The landing card sits over a live graph — a touch more solid, and lit from
    the top edge so it reads as the one thing to look at. */
 .landing-card {
-  background: linear-gradient(180deg, rgba(16, 19, 33, 0.94), rgba(10, 12, 21, 0.94));
+  background: linear-gradient(180deg, rgba(17, 15, 32, 0.94), rgba(8, 8, 18, 0.95));
   /* Near-opaque already: re-blurring an animating canvas every frame buys
      nothing visible and costs a full-screen GPU pass. */
   backdrop-filter: none;
@@ -156,7 +163,7 @@ body {
 .hover-card:hover,
 .hover-card:focus-visible {
   border-color: var(--glass-border-hover) !important;
-  background: rgba(123, 143, 248, 0.04) !important;
+  background: rgba(185, 168, 255, 0.04) !important;
 }
 
 .hover-chip {
@@ -166,7 +173,7 @@ body {
 .hover-chip:hover,
 .hover-chip:focus-visible {
   color: var(--accent) !important;
-  background: rgba(123, 143, 248, 0.08);
+  background: rgba(185, 168, 255, 0.08);
 }
 
 .hover-border {
@@ -248,9 +255,9 @@ body {
    invisible, then faded in — a flicker on every mount.
    ═══════════════════════════════════════════════════════ */
 
-.animate-crystallize { animation: crystallize-in 0.4s var(--spring-ease) both; }
-.animate-fade-in     { animation: fade-in 0.4s var(--spring-ease) both; }
-.animate-fade-in-up  { animation: fade-in-up 0.4s var(--spring-ease) both; }
+.animate-crystallize { animation: crystallize-in 0.4s var(--spring-ease) backwards; }
+.animate-fade-in     { animation: fade-in 0.4s var(--spring-ease) backwards; }
+.animate-fade-in-up  { animation: fade-in-up 0.4s var(--spring-ease) backwards; }
 .animate-float       { animation: float-gentle 6s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {

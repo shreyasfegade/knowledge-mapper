@@ -20,6 +20,7 @@ import StudyPanel from "@/components/panels/StudyPanel";
 import HUD from "@/components/hud/HUD";
 import GraphControls, { type GraphSettings, DEFAULT_SETTINGS } from "@/components/hud/GraphControls";
 import Legend from "@/components/hud/Legend";
+import { domainColorMap } from "@/lib/palette";
 
 type AppState = "awaiting" | "processing" | "exploring";
 
@@ -45,6 +46,29 @@ export default function KnowledgeMapperApp() {
   const [settings, setSettings] = useState<GraphSettings>(DEFAULT_SETTINGS);
 
   const canvasControlsRef = useRef<CanvasControls | null>(null);
+
+  /* Chrome dims after a few still seconds, so the map has the stage. */
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (appState !== "exploring") { setIdle(false); return; }
+    let t = window.setTimeout(() => setIdle(true), 4000);
+    const wake = () => {
+      setIdle(false);
+      window.clearTimeout(t);
+      t = window.setTimeout(() => setIdle(true), 4000);
+    };
+    window.addEventListener("pointermove", wake);
+    window.addEventListener("pointerdown", wake);
+    window.addEventListener("keydown", wake);
+    window.addEventListener("wheel", wake, { passive: true });
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("pointerdown", wake);
+      window.removeEventListener("keydown", wake);
+      window.removeEventListener("wheel", wake);
+    };
+  }, [appState]);
 
   // ── Enter a fully-processed graph ──
   const enterGraph = useCallback((data: UploadResponse) => {
@@ -244,12 +268,18 @@ export default function KnowledgeMapperApp() {
     [graphData],
   );
 
-  const toggleType = useCallback((type: string) => {
+  /** Domain → colour, shared by the canvas, legend and every panel. */
+  const domainColors = useMemo(
+    () => domainColorMap((graphData?.nodes ?? []).map((n) => n.data.domain)),
+    [graphData],
+  );
+
+  const toggleDomain = useCallback((domain: string) => {
     setSettings((s) => ({
       ...s,
-      hiddenTypes: s.hiddenTypes.includes(type)
-        ? s.hiddenTypes.filter((t) => t !== type)
-        : [...s.hiddenTypes, type],
+      hiddenDomains: s.hiddenDomains.includes(domain)
+        ? s.hiddenDomains.filter((d) => d !== domain)
+        : [...s.hiddenDomains, domain],
     }));
   }, []);
 
@@ -263,7 +293,7 @@ export default function KnowledgeMapperApp() {
   const showCard = appState === "awaiting" || appState === "processing";
 
   return (
-    <div className="fixed inset-0 overflow-hidden" style={{ background: "var(--void)" }}>
+    <div className={`fixed inset-0 overflow-hidden ${idle ? "ui-idle" : ""}`} style={{ background: "var(--void)" }}>
       {/* ── Knowledge Canvas — always mounted once a graph exists, so the very
              first paint already shows a living map behind the landing card. ── */}
       {graphData && (
@@ -318,14 +348,16 @@ export default function KnowledgeMapperApp() {
             onClose={() => { setStudyOpen(false); setHighlightIds(null); }}
             result={result}
             graphData={graphData}
+            domainColors={domainColors}
             onNavigate={navigateToConcept}
             onHighlight={setHighlightIds}
           />
           {!focusedNode && (
             <Legend
               graphData={graphData}
-              hiddenTypes={settings.hiddenTypes}
-              onToggleType={toggleType}
+              domainColors={domainColors}
+              hiddenDomains={settings.hiddenDomains}
+              onToggleDomain={toggleDomain}
               offsetForStudy={studyOpen}
             />
           )}
@@ -333,6 +365,7 @@ export default function KnowledgeMapperApp() {
             node={focusedNode}
             edges={focusedEdges}
             nodesById={nodesById}
+            domainColors={domainColors}
             onNavigate={navigateToConcept}
             onDismiss={dismissFocus}
             onHighlight={setHighlightIds}
@@ -344,6 +377,7 @@ export default function KnowledgeMapperApp() {
       <SearchPalette
         visible={searchOpen}
         items={searchItems}
+        domainColors={domainColors}
         onSelect={navigateToConcept}
         onClose={() => setSearchOpen(false)}
       />
